@@ -308,6 +308,7 @@ export const en: Record<TranslationKey, string> = {
   'notice.cannotRitVote': 'Cannot vote for Run It Twice right now',
   'notice.playerOffline': '{name} went offline',
   'notice.enterRoomCode': 'Please enter a 4-character room code',
+  'notice.joinSlowConnecting': 'Connection is slow; still trying to reach the host…',
   'notice.notConnectedHost': 'Not connected to host',
   'notice.hostNotice': 'The host sent a room notice', // CHANGED
   'notice.invalidAction': 'Invalid action',

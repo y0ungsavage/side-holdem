@@ -48,26 +48,35 @@ export interface NetworkErrorInfo {
 }
 
 /**
- * Curated active public Nostr relays for deterministic signaling overlap.
- * Using an explicit list avoids `trystero/nostr` picking disjoint random subsets
- * of obscure/slow relays across peers behind different networks or VPNs.
+ * Curated, live-verified public Nostr relays spanning Asia/CN-accessible and global
+ * networks for deterministic signaling redundancy.
+ * Note: `trystero/nostr` already derives a deterministic subset from `appId`, but its
+ * built-in list contains dead/auth-gated relays; passing an explicit 8-relay pool
+ * ensures both peers overlap on active relays across no-VPN and VPN networks.
  */
 export const DEFAULT_NOSTR_RELAY_URLS: readonly string[] = [
-  'wss://relay.damus.io',
+  'wss://yabu.me/v2',
+  'wss://nostr.data.haus',
+  'wss://nostr.sathoarder.com',
+  'wss://relay.binaryrobot.com',
+  'wss://relay.mostro.network',
   'wss://nos.lol',
   'wss://relay.primal.net',
   'wss://relay.snort.social',
-  'wss://relay.nostr.band',
 ] as const;
 
+export const DEFAULT_RELAY_REDUNDANCY = DEFAULT_NOSTR_RELAY_URLS.length;
+
 /**
- * Public STUN servers for WebRTC ICE candidate discovery across NATs and VPNs.
+ * Public STUN servers for WebRTC ICE candidate discovery.
+ * Uses mainland-China-reachable STUN servers plus Cloudflare so ICE gathering
+ * completes quickly without VPN instead of stalling on blocked Google STUN timeouts.
  */
 export const DEFAULT_RTC_CONFIG: RTCConfiguration = {
   iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun.miwifi.com:3478' },
+    { urls: 'stun:stun.qq.com:3478' },
+    { urls: 'stun:stun.chat.bilibili.com:3478' },
     { urls: 'stun:stun.cloudflare.com:3478' },
   ],
 };

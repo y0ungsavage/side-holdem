@@ -142,11 +142,13 @@ export interface StartGameOptions {
   botDelayMs?: number;
   roomCode?: string;
   joinTimeoutMs?: number;
+  joinSlowNoticeMs?: number;
   joinRetryIntervalMs?: number;
 }
 
 const STORAGE_KEY = 'side_holdem_settings_v1';
-export const GUEST_JOIN_TIMEOUT_MS = 15_000;
+export const GUEST_JOIN_SLOW_NOTICE_MS = 15_000;
+export const GUEST_JOIN_TIMEOUT_MS = 30_000;
 export const GUEST_JOIN_RETRY_INTERVAL_MS = 1_500;
 
 const DEFAULT_SETTINGS: LobbySettings = {
@@ -251,6 +253,7 @@ interface RuntimeContext {
   ritHandNumber: number | null;
   ritTimeoutAt: number | null; // CHANGED: Host monotonic clock.
   guestTimeoutId: ReturnType<typeof setTimeout> | null;
+  guestSlowNoticeTimerId: ReturnType<typeof setTimeout> | null;
   guestRetryTimerId: ReturnType<typeof setInterval> | null;
   botDelayOverrideMs: number | null;
   animationLockUntil: number;
@@ -279,6 +282,7 @@ const runtime: RuntimeContext = {
   ritHandNumber: null,
   ritTimeoutAt: null, // CHANGED
   guestTimeoutId: null,
+  guestSlowNoticeTimerId: null,
   guestRetryTimerId: null,
   botDelayOverrideMs: null,
   animationLockUntil: 0,
@@ -335,6 +339,13 @@ function clearGuestTimeout(): void {
   }
 }
 
+function clearGuestSlowNoticeTimer(): void {
+  if (runtime.guestSlowNoticeTimerId !== null) {
+    clearTimeout(runtime.guestSlowNoticeTimerId);
+    runtime.guestSlowNoticeTimerId = null;
+  }
+}
+
 function clearGuestRetryTimer(): void {
   if (runtime.guestRetryTimerId !== null) {
     clearInterval(runtime.guestRetryTimerId);
@@ -349,6 +360,7 @@ function cleanupRuntime(): void {
   clearRitTimer();
   clearEmoteTimers();
   clearGuestTimeout();
+  clearGuestSlowNoticeTimer();
   clearGuestRetryTimer();
   runtime.animationLockUntil = 0;
   for (const unsub of runtime.unsubscribers) {
@@ -1995,6 +2007,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
         runtime.transport = transport;
 
         const joinTimeoutMs = options?.joinTimeoutMs ?? GUEST_JOIN_TIMEOUT_MS;
+        const joinSlowNoticeMs = options?.joinSlowNoticeMs ?? GUEST_JOIN_SLOW_NOTICE_MS;
         const joinRetryIntervalMs = options?.joinRetryIntervalMs ?? GUEST_JOIN_RETRY_INTERVAL_MS;
 
         const sendJoin = (targetPeerId?: string) => {
@@ -2014,9 +2027,20 @@ export const useTableStore = create<TableStoreState>((set, get) => {
         let lastSequence = 0;
         let lastLegacySentAt = -Infinity;
 
+        if (joinSlowNoticeMs > 0 && joinSlowNoticeMs < joinTimeoutMs) {
+          runtime.guestSlowNoticeTimerId = setTimeout(() => {
+            runtime.guestSlowNoticeTimerId = null;
+            if (runtime.sessionGeneration !== myGeneration) return;
+            if (get().mode === 'guest' && !get().gameState) {
+              pushNotice('info', t('notice.joinSlowConnecting'));
+            }
+          }, joinSlowNoticeMs);
+        }
+
         runtime.guestTimeoutId = setTimeout(() => {
           runtime.guestTimeoutId = null;
           if (runtime.sessionGeneration !== myGeneration) return;
+          clearGuestSlowNoticeTimer();
           clearGuestRetryTimer();
           if (get().mode === 'guest' && !get().gameState) {
             const hadPeers = transport.getPeers().length > 0 || runtime.hostPeerId !== null;
@@ -2091,6 +2115,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
             set({ peerCount: remaining });
             if (runtime.hostPeerId === peerId || (runtime.hostPeerId && remaining === 0)) {
               clearGuestTimeout();
+              clearGuestSlowNoticeTimer();
               clearGuestRetryTimer();
               runtime.guestRitTiming = null; // CHANGED
               set({
@@ -2122,6 +2147,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
 
               runtime.hostPeerId ??= peerId;
               clearGuestTimeout();
+              clearGuestSlowNoticeTimer();
               clearGuestRetryTimer();
               const prevState = get().gameState;
               const activePlayer = msg.state.players.find(

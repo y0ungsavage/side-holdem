@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as engine from '../../engine'; // CHANGED
 import { createTable } from '../../engine';
+import { setLocale, t } from '../../i18n';
 import { sanitizeStateForPlayer, type ProtocolMessage, type TrysteroRoomFactory } from '../../network';
-import { GUEST_JOIN_RETRY_INTERVAL_MS, useTableStore } from '../useTableStore';
+import {
+  GUEST_JOIN_RETRY_INTERVAL_MS,
+  GUEST_JOIN_SLOW_NOTICE_MS,
+  GUEST_JOIN_TIMEOUT_MS,
+  useTableStore,
+} from '../useTableStore';
 
 interface MockPeerHarness {
   factory: TrysteroRoomFactory;
@@ -87,6 +93,7 @@ describe('P2P reliability, retries, timeout teardown, and deduplication', () => 
 
   afterEach(() => {
     useTableStore.getState().leaveTable();
+    setLocale('zh-CN');
     vi.useRealTimers();
   });
 
@@ -515,5 +522,109 @@ describe('P2P reliability, retries, timeout teardown, and deduplication', () => 
     } finally {
       process.off('unhandledRejection', onUnhandledRejection);
     }
+  });
+
+  it('shows a non-destructive 15s slow-connection notice and allows connecting before the 30s hard timeout', () => {
+    expect(GUEST_JOIN_SLOW_NOTICE_MS).toBe(15_000);
+    expect(GUEST_JOIN_TIMEOUT_MS).toBe(30_000);
+
+    const harness = createHarness();
+    useTableStore.getState().joinGuestRoom('S1L2'.replace('1', '2'), {
+      roomFactory: harness.factory,
+    });
+
+    // At 14.999s, no slow notice yet
+    vi.advanceTimersByTime(GUEST_JOIN_SLOW_NOTICE_MS - 1);
+    expect(useTableStore.getState().notices).toHaveLength(0);
+    expect(harness.leaveMock).not.toHaveBeenCalled();
+
+    // At 15s, soft info notice appears without tearing down the session
+    vi.advanceTimersByTime(1);
+    expect(useTableStore.getState().mode).toBe('guest');
+    expect(useTableStore.getState().connectionError).toBeNull();
+    expect(harness.leaveMock).not.toHaveBeenCalled();
+    expect(useTableStore.getState().notices).toHaveLength(1);
+    expect(useTableStore.getState().notices[0].level).toBe('info');
+    expect(useTableStore.getState().notices[0].message).toBe(t('notice.joinSlowConnecting'));
+
+    // Guest connects at 22s (after 15s soft notice, before 30s hard timeout)
+    vi.advanceTimersByTime(7_000);
+    harness.emitJoin('host-peer');
+    harness.emitMsg(makeSnapshot('guest-p1', 0), 'host-peer');
+    expect(useTableStore.getState().connectionPhase).toBe('connected');
+    expect(useTableStore.getState().connectionError).toBeNull();
+    expect(harness.leaveMock).not.toHaveBeenCalled();
+
+    // Advancing past 30s must NOT trigger timeout after successful join
+    vi.advanceTimersByTime(20_000);
+    expect(useTableStore.getState().connectionPhase).toBe('connected');
+    expect(harness.leaveMock).not.toHaveBeenCalled();
+  });
+
+  it('localizes the 15s slow-connection notice in English and hard-aborts at 30s with NetworkErrorModal', () => {
+    setLocale('en');
+    const harness = createHarness();
+    useTableStore.getState().joinGuestRoom('E3N4', {
+      roomFactory: harness.factory,
+    });
+
+    vi.advanceTimersByTime(GUEST_JOIN_SLOW_NOTICE_MS);
+    expect(useTableStore.getState().notices).toHaveLength(1);
+    expect(useTableStore.getState().notices[0].message).toBe(t('notice.joinSlowConnecting', undefined, 'en'));
+    expect(useTableStore.getState().mode).toBe('guest');
+    expect(harness.leaveMock).not.toHaveBeenCalled();
+
+    // Still alive at 29.999s
+    vi.advanceTimersByTime(GUEST_JOIN_TIMEOUT_MS - GUEST_JOIN_SLOW_NOTICE_MS - 1);
+    expect(useTableStore.getState().mode).toBe('guest');
+    expect(harness.leaveMock).not.toHaveBeenCalled();
+
+    // Hard timeout at 30s tears down room and surfaces NetworkErrorModal
+    vi.advanceTimersByTime(1);
+    expect(harness.leaveMock).toHaveBeenCalledTimes(1);
+    expect(useTableStore.getState().mode).toBe('lobby');
+    expect(useTableStore.getState().connectionPhase).toBe('error');
+    expect(useTableStore.getState().connectionError?.code).toBe('join_timeout');
+  });
+
+  it('clears the 15s slow-connection timer on early join success, leaveTable, and retry without leaking notices', () => {
+    // 1. Join success before 15s cancels the slow notice timer
+    const joinHarness = createHarness();
+    useTableStore.getState().joinGuestRoom('C2L3', {
+      roomFactory: joinHarness.factory,
+    });
+    vi.advanceTimersByTime(5_000);
+    joinHarness.emitJoin('host-peer');
+    joinHarness.emitMsg(makeSnapshot('guest-p1', 0), 'host-peer');
+    vi.advanceTimersByTime(30_000);
+    expect(useTableStore.getState().notices).toHaveLength(0);
+
+    // 2. leaveTable before 15s cancels the slow notice timer
+    const leaveHarness = createHarness();
+    useTableStore.getState().joinGuestRoom('L4V5', {
+      roomFactory: leaveHarness.factory,
+    });
+    vi.advanceTimersByTime(10_000);
+    useTableStore.getState().leaveTable();
+    vi.advanceTimersByTime(25_000);
+    expect(useTableStore.getState().notices).toHaveLength(0);
+
+    // 3. Re-joining (retry) before 15s cancels the first timer so only the new session timer fires once
+    const retryHarness1 = createHarness();
+    const retryHarness2 = createHarness();
+    useTableStore.getState().joinGuestRoom('R6T7', {
+      roomFactory: retryHarness1.factory,
+    });
+    vi.advanceTimersByTime(10_000);
+    useTableStore.getState().joinGuestRoom('R6T7', {
+      roomFactory: retryHarness2.factory,
+    });
+    // 5s later (15s after first attempt, 5s after second) -> must NOT fire stale notice
+    vi.advanceTimersByTime(5_000);
+    expect(useTableStore.getState().notices).toHaveLength(0);
+    // 10s later (15s after second attempt) -> fires exactly once
+    vi.advanceTimersByTime(10_000);
+    expect(useTableStore.getState().notices).toHaveLength(1);
+    expect(useTableStore.getState().notices[0].message).toBe(t('notice.joinSlowConnecting'));
   });
 });

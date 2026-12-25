@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_NOSTR_RELAY_URLS,
+  DEFAULT_RELAY_REDUNDANCY,
   DEFAULT_RTC_CONFIG,
   ROOM_CODE_ALPHABET,
   ROOM_NAMESPACE_PREFIX,
@@ -137,7 +138,7 @@ describe('p2p networking', () => {
     expect(harness.leaveMock).toHaveBeenCalledTimes(1);
   });
 
-  it('passes curated Nostr relays and multi-STUN rtcConfig by default', () => {
+  it('passes 8 live-verified Nostr relays and CN-reachable + Cloudflare STUN rtcConfig by default', () => {
     const harness = createMockRoomHarness();
     createP2PRoomSession({
       roomCode: 'AB23',
@@ -145,21 +146,38 @@ describe('p2p networking', () => {
       selfId: 'self-2',
     });
 
+    expect(DEFAULT_NOSTR_RELAY_URLS).toEqual([
+      'wss://yabu.me/v2',
+      'wss://nostr.data.haus',
+      'wss://nostr.sathoarder.com',
+      'wss://relay.binaryrobot.com',
+      'wss://relay.mostro.network',
+      'wss://nos.lol',
+      'wss://relay.primal.net',
+      'wss://relay.snort.social',
+    ]);
+    expect(DEFAULT_RELAY_REDUNDANCY).toBe(8);
+    expect(DEFAULT_NOSTR_RELAY_URLS).not.toContain('wss://relay.damus.io');
+    expect(DEFAULT_NOSTR_RELAY_URLS).not.toContain('wss://relay.nostr.band');
+
     expect(harness.factory).toHaveBeenCalledWith(
       expect.objectContaining({
         appId: 'side-holdem-p2p-v1',
         relayUrls: [...DEFAULT_NOSTR_RELAY_URLS],
-        relayRedundancy: DEFAULT_NOSTR_RELAY_URLS.length,
+        relayRedundancy: 8,
         rtcConfig: DEFAULT_RTC_CONFIG,
       }),
       `${ROOM_NAMESPACE_PREFIX}AB23`
     );
 
     const stunUrls = (DEFAULT_RTC_CONFIG.iceServers ?? []).map((s) => s.urls);
-    expect(stunUrls).toContain('stun:stun.l.google.com:19302');
-    expect(stunUrls).toContain('stun:stun1.l.google.com:19302');
-    expect(stunUrls).toContain('stun:stun2.l.google.com:19302');
-    expect(stunUrls).toContain('stun:stun.cloudflare.com:3478');
+    expect(stunUrls).toEqual([
+      'stun:stun.miwifi.com:3478',
+      'stun:stun.qq.com:3478',
+      'stun:stun.chat.bilibili.com:3478',
+      'stun:stun.cloudflare.com:3478',
+    ]);
+    expect(stunUrls.some((u) => String(u).includes('google.com'))).toBe(false);
   });
 
   it('clears listeners on leave so no zombie callbacks fire', async () => {
@@ -239,6 +257,24 @@ describe('p2p networking', () => {
       }),
     });
     expect(partial.getOpenRelayCount?.()).toBe(1);
+
+    const defaultPoolOpen = createP2PRoomSession({
+      roomCode: 'RL26',
+      roomFactory: harness.factory,
+      relaySocketsGetter: () =>
+        Object.fromEntries(
+          DEFAULT_NOSTR_RELAY_URLS.map((url, idx) => [url, { readyState: idx < 3 ? 1 : 3 }])
+        ),
+    });
+    expect(defaultPoolOpen.getOpenRelayCount?.()).toBe(3);
+
+    const defaultPoolAllClosed = createP2PRoomSession({
+      roomCode: 'RL27',
+      roomFactory: harness.factory,
+      relaySocketsGetter: () =>
+        Object.fromEntries(DEFAULT_NOSTR_RELAY_URLS.map((url) => [url, { readyState: 3 }])),
+    });
+    expect(defaultPoolAllClosed.getOpenRelayCount?.()).toBe(0);
   });
 
   it('still calls room.leave() and clears listeners if a state listener throws during leave', async () => {

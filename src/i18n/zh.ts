@@ -306,6 +306,7 @@ export const zh = {
   'notice.cannotRitVote': '当前无法投票发两次',
   'notice.playerOffline': '{name} 已离线',
   'notice.enterRoomCode': '请输入 4 位房间号',
+  'notice.joinSlowConnecting': '网络较慢，仍在尝试连接房主，请稍候…',
   'notice.notConnectedHost': '未连接到房主',
   'notice.hostNotice': '房主发送了一条房间提示', // CHANGED
   'notice.invalidAction': '操作无效',
