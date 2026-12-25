@@ -138,7 +138,7 @@ describe('p2p networking', () => {
     expect(harness.leaveMock).toHaveBeenCalledTimes(1);
   });
 
-  it('passes 8 live-verified Nostr relays and CN-reachable + Cloudflare STUN rtcConfig by default', () => {
+  it('passes legacy Nostr relays and a compact STUN rtcConfig by default', () => {
     const harness = createMockRoomHarness();
     createP2PRoomSession({
       roomCode: 'AB23',
@@ -173,9 +173,8 @@ describe('p2p networking', () => {
     const stunUrls = (DEFAULT_RTC_CONFIG.iceServers ?? []).map((s) => s.urls);
     expect(stunUrls).toEqual([
       'stun:stun.miwifi.com:3478',
-      'stun:stun.qq.com:3478',
       'stun:stun.chat.bilibili.com:3478',
-      'stun:stun.cloudflare.com:3478',
+      'stun:stun.nextcloud.com:3478',
     ]);
     expect(stunUrls.some((u) => String(u).includes('google.com'))).toBe(false);
   });
