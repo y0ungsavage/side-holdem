@@ -261,7 +261,7 @@ interface RuntimeContext {
   playerIdToPeer: Map<string, string>;
   pendingJoins: Map<string, PendingJoinPeer>;
   disconnectedMidHandIds: Set<string>;
-  lastSentSnapshotPayloadByPeer: Map<string, { serialized: string }>; // CHANGED
+  lastSentSnapshotPayloadByPeer: Map<string, { serialized: string; sequence?: number }>; // CHANGED
   sessionGeneration: number;
   pendingLeavePromise: Promise<void> | null;
   hostPeerId: string | null;
@@ -974,7 +974,8 @@ export const useTableStore = create<TableStoreState>((set, get) => {
     const deadline = Date.now() + P2P_TURN_TIMEOUT_MS;
     set({ turnDeadlineAt: deadline });
 
-    runtime.turnTimerId = setTimeout(() => {
+    const timerId = setTimeout(() => { // CHANGED
+      if (runtime.turnTimerId !== timerId) return; // CHANGED
       runtime.turnTimerId = null;
       const latest = runtime.authoritativeState;
       if (get().mode !== 'host' || !latest) return;
@@ -1012,6 +1013,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
         pushNotice('error', err instanceof Error ? err.message : t('notice.timeoutError'));
       }
     }, P2P_TURN_TIMEOUT_MS);
+    runtime.turnTimerId = timerId; // CHANGED
   };
 
   const scheduleRitTimerForHost = (nextState: SanitizedGameState) => {
@@ -1047,7 +1049,8 @@ export const useTableStore = create<TableStoreState>((set, get) => {
     runtime.ritTimeoutAt = performance.now() + RUN_IT_TWICE_TIMEOUT_MS; // CHANGED
     set({ runItTwiceDeadlineAt: Date.now() + RUN_IT_TWICE_TIMEOUT_MS });
 
-    runtime.ritTimerId = setTimeout(() => {
+    const timerId = setTimeout(() => { // CHANGED
+      if (runtime.ritTimerId !== timerId) return; // CHANGED
       runtime.ritTimerId = null;
       runtime.ritHandNumber = null;
       runtime.ritTimeoutAt = null; // CHANGED
@@ -1076,6 +1079,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
         scheduleBotTurnIfNeeded();
       }
     }, RUN_IT_TWICE_TIMEOUT_MS);
+    runtime.ritTimerId = timerId; // CHANGED
   };
 
   const toTransitionSnapshot = (s: {
@@ -1102,7 +1106,9 @@ export const useTableStore = create<TableStoreState>((set, get) => {
     message: Extract<ProtocolMessage, { type: 'STATE_SNAPSHOT' }>,
     serialized: string
   ) => {
-    const entry = { serialized };
+    const deadline = get().turnDeadlineAt; // CHANGED: Send remaining time even on mid-turn resync.
+    if (deadline !== null) message.turnRemainingMs = Math.max(0, deadline - message.sentAt);
+    const entry = { serialized, sequence: message.sequence }; // CHANGED
     runtime.lastSentSnapshotPayloadByPeer.set(peerId, entry);
     void transport.sendToPeer(peerId, message).catch(() => {
       if (runtime.lastSentSnapshotPayloadByPeer.get(peerId) === entry) {
@@ -1134,7 +1140,11 @@ export const useTableStore = create<TableStoreState>((set, get) => {
     set({ gameState: sanitizedForLocal });
     recordTransitionLogsAndLedger(prevState, sanitizedForLocal);
     notifySquidSettlementIfNeeded(prevState, sanitizedForLocal);
-    scheduleTurnTimerForHost(sanitizedForLocal);
+    // CHANGED: An unrelated disconnect must not restart the current human turn.
+    if (runtime.turnTimerId === null || prevState?.handNumber !== nextState.handNumber ||
+      prevState.phase !== nextState.phase || prevState.activePlayerId !== nextState.activePlayerId) {
+      scheduleTurnTimerForHost(sanitizedForLocal);
+    }
     scheduleRitTimerForHost(sanitizedForLocal);
 
     if (mode === 'host' && runtime.transport) {
@@ -1456,6 +1466,13 @@ export const useTableStore = create<TableStoreState>((set, get) => {
       return;
     }
 
+    // CHANGED: Bind guest commands to the snapshot the player acted on.
+    if ('expectedSequence' in msg && msg.expectedSequence !== undefined &&
+      msg.expectedSequence !== runtime.lastSentSnapshotPayloadByPeer.get(peerId)?.sequence) {
+      sendRoomNotice(peerId, 'warning', 'STALE_HAND', t('notice.staleHand'));
+      return;
+    }
+
     if (msg.type === 'PLAYER_ACTION') {
       if (msg.playerId !== mappedPlayerId) {
         sendRoomNotice(peerId, 'error', 'PLAYER_MISMATCH', t('notice.identityFailed'));
@@ -1505,6 +1522,11 @@ export const useTableStore = create<TableStoreState>((set, get) => {
     }
 
     if (msg.type === 'START_HAND') {
+      // CHANGED: Match ActionBar's guest permission for the opening deal.
+      if (authState.phase !== 'waiting' || (msg.requestedBy !== undefined && msg.requestedBy !== mappedPlayerId)) {
+        sendRoomNotice(peerId, 'warning', 'START_HAND_FAILED', t('notice.cannotStartHand'));
+        return;
+      }
       try {
         let next = seatPendingPeersIfPossible(authState);
         next = startHand(next);
@@ -2030,7 +2052,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
           }
         };
         // CHANGED: This watermark follows the bound room, including restarts and reconnects.
-        let lastSequence = 0;
+        // CHANGED: Guest commands use the same room-scoped watermark as snapshot ordering.
         let lastLegacySentAt = -Infinity;
         let slowNoticeId: string | null = null;
 
@@ -2156,6 +2178,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
               runtime.guestRitTiming = null; // CHANGED
               set({
                 hostOffline: true,
+                turnDeadlineAt: null, // CHANGED
                 connectionPhase: 'disconnected',
                 lastJoinRoomCode: roomCode,
                 lastConnectionAttempt: 'guest',
@@ -2178,8 +2201,8 @@ export const useTableStore = create<TableStoreState>((set, get) => {
               }
               // CHANGED: Legacy send times are best-effort. Once sequenced, require sequence ordering.
               if (msg.sequence === undefined
-                ? lastSequence > 0 || msg.sentAt < lastLegacySentAt
-                : msg.sequence <= lastSequence) return;
+                ? runtime.snapshotSequence > 0 || msg.sentAt < lastLegacySentAt
+                : msg.sequence <= runtime.snapshotSequence) return;
 
               runtime.hostPeerId ??= peerId;
               clearGuestTimeout();
@@ -2201,6 +2224,9 @@ export const useTableStore = create<TableStoreState>((set, get) => {
                 prevState.activePlayerId !== msg.state.activePlayerId ||
                 get().turnDeadlineAt === null;
 
+              // CHANGED: A later snapshot can shorten, but never extend, the same turn.
+              const remaining = Math.min(P2P_TURN_TIMEOUT_MS, msg.turnRemainingMs ?? P2P_TURN_TIMEOUT_MS);
+              const guestDeadline = Date.now() + remaining;
               const isLocalRitPending = Boolean(
                 msg.state.runItTwicePrompt &&
                   msg.state.runItTwicePrompt.resolvedRuns === undefined &&
@@ -2214,7 +2240,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
                   (previousPrompt?.resolvedRuns !== undefined || previousPrompt?.votes[localPlayerId] !== undefined)) return;
                 lastLegacySentAt = msg.sentAt;
               } else {
-                lastSequence = msg.sequence;
+                runtime.snapshotSequence = msg.sequence;
               }
 
               const probe = runtime.guestRitTiming;
@@ -2229,8 +2255,8 @@ export const useTableStore = create<TableStoreState>((set, get) => {
                 connectionError: null,
                 turnDeadlineAt: isHumanTurn
                   ? turnChanged
-                    ? Date.now() + P2P_TURN_TIMEOUT_MS
-                    : get().turnDeadlineAt
+                    ? guestDeadline // CHANGED
+                    : Math.min(guestDeadline, get().turnDeadlineAt ?? guestDeadline)
                   : null,
                 runItTwiceDeadlineAt: keepTiming ? get().runItTwiceDeadlineAt : null, // CHANGED
               });
@@ -2262,6 +2288,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
                 (runtime.hostPeerId === null && msg.code === 'QUEUED_FOR_NEXT_HAND'))
             ) {
               if (msg.code === 'QUEUED_FOR_NEXT_HAND') {
+                if (get().gameState) return; // CHANGED: Ignore late acknowledgements.
                 runtime.hostPeerId ??= peerId;
                 clearGuestSlowNoticeTimer();
                 dismissSlowNotice();
@@ -2435,6 +2462,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
         if (runtime.transport && runtime.hostPeerId) {
           void runtime.transport.sendToPeer(runtime.hostPeerId, {
             type: 'START_HAND',
+            expectedSequence: runtime.snapshotSequence || undefined, // CHANGED
             requestedBy: localPlayerId,
           }).catch(() => {}); // CHANGED
         }
@@ -2468,6 +2496,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
         }
         void runtime.transport.sendToPeer(runtime.hostPeerId, {
           type: 'PLAYER_ACTION',
+          expectedSequence: runtime.snapshotSequence || undefined, // CHANGED
           playerId: localPlayerId,
           handNumber: gameState.handNumber,
           action,
@@ -2501,6 +2530,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
         }
         void runtime.transport.sendToPeer(runtime.hostPeerId, {
           type: 'REBUY_REQUEST',
+          expectedSequence: runtime.snapshotSequence || undefined, // CHANGED
           playerId: localPlayerId,
         }).catch(() => {}); // CHANGED
         return;
@@ -2532,6 +2562,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
         }
         void runtime.transport.sendToPeer(runtime.hostPeerId, {
           type: 'SHOW_CARDS_REQUEST',
+          expectedSequence: runtime.snapshotSequence || undefined, // CHANGED
           playerId: localPlayerId,
         }).catch(() => {}); // CHANGED
         return;
@@ -2560,6 +2591,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
         }
         void runtime.transport.sendToPeer(runtime.hostPeerId, {
           type: 'RABBIT_HUNT_REQUEST',
+          expectedSequence: runtime.snapshotSequence || undefined, // CHANGED
           playerId: localPlayerId,
         }).catch(() => {}); // CHANGED
         return;

@@ -23,6 +23,23 @@ describe('P2P Protocol & Anti-Peek Sanitizer', () => {
     expect(() => toRoomNamespace('   ')).toThrow();
   });
 
+  // CHANGED: Treat duplicated seats and misdirected private cards as invalid frames.
+  it('rejects ambiguous identities, foreign hole cards and invalid command versions', () => {
+    const hand = startHand(createTable({ fillBots: true }), createSeededRng(22));
+    const [viewer, other] = hand.players;
+    const privateHand = { ...hand, rngSeed: 'private', revealedPlayerIds: [other.id] };
+    const state = sanitizeStateForPlayer(privateHand, viewer.id);
+    expect(state).not.toHaveProperty('rngSeed');
+    expect(state.players[1].holeCards).toBeNull();
+    const message = { type: 'STATE_SNAPSHOT', viewerPlayerId: viewer.id, state, sentAt: 100 };
+    expect(isProtocolMessage(message)).toBe(true);
+    for (const change of [{ id: viewer.id }, { seatIndex: viewer.seatIndex }, { holeCards: other.holeCards }]) {
+      const players = state.players.map((player) => player.id === other.id ? { ...player, ...change } : player);
+      expect.soft(isProtocolMessage({ ...message, state: { ...state, players } })).toBe(false);
+    }
+    expect(isProtocolMessage({ type: 'START_HAND', expectedSequence: -1 })).toBe(false);
+  });
+
   it('validates protocol message shapes with isProtocolMessage', () => {
     expect(
       isProtocolMessage({

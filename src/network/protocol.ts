@@ -28,6 +28,7 @@ export interface JoinRequestMessage {
 
 export interface PlayerActionMessage {
   type: 'PLAYER_ACTION';
+  expectedSequence?: number; // CHANGED: Older guests omit this field.
   playerId: string;
   handNumber: number;
   action: PlayerActionInput;
@@ -35,21 +36,25 @@ export interface PlayerActionMessage {
 
 export interface RebuyRequestMessage {
   type: 'REBUY_REQUEST';
+  expectedSequence?: number; // CHANGED: Older guests omit this field.
   playerId: string;
 }
 
 export interface StartHandMessage {
   type: 'START_HAND';
+  expectedSequence?: number; // CHANGED: Older guests omit this field.
   requestedBy?: string;
 }
 
 export interface ShowCardsRequestMessage {
   type: 'SHOW_CARDS_REQUEST';
+  expectedSequence?: number; // CHANGED: Older guests omit this field.
   playerId: string;
 }
 
 export interface RabbitHuntRequestMessage {
   type: 'RABBIT_HUNT_REQUEST';
+  expectedSequence?: number; // CHANGED: Older guests omit this field.
   playerId: string;
 }
 
@@ -72,6 +77,7 @@ export interface StateSnapshotMessage {
   viewerPlayerId: string;
   state: SanitizedGameState;
   sentAt: number;
+  turnRemainingMs?: number; // CHANGED: Relative to the host send time.
   ritDeadlineAt?: number; // CHANGED: Host-clock deadline for a pending RIT vote.
   sequence?: number; // CHANGED: Increases across every snapshot in a host room.
 }
@@ -180,7 +186,7 @@ export function sanitizeStateForPlayer(
   state: GameState,
   viewerPlayerId: string
 ): SanitizedGameState {
-  const { deck: _strippedDeck, ...stateWithoutDeck } = state;
+  // CHANGED: Explicit public fields keep future host-only state off the wire.
 
   const isTrueShowdown =
     state.phase === 'showdown' &&
@@ -200,7 +206,8 @@ export function sanitizeStateForPlayer(
       isTrueShowdown &&
       player.status !== 'folded' &&
       showdownContenderIds.has(player.id);
-    const isVoluntarilyRevealed = revealedIds.has(player.id);
+    const isVoluntarilyRevealed = state.phase === 'showdown' && state.showdownResult?.endedByFold === true &&
+      revealedIds.has(player.id) && state.showdownResult.totalPayouts[player.id] > 0; // CHANGED
 
     return cloneVisiblePlayer(player, isSelf || isShowdownContender || isVoluntarilyRevealed);
   });
@@ -213,7 +220,20 @@ export function sanitizeStateForPlayer(
   );
 
   return {
-    ...stateWithoutDeck,
+    handNumber: state.handNumber,
+    phase: state.phase,
+    dealerSeatIndex: state.dealerSeatIndex,
+    smallBlindSeatIndex: state.smallBlindSeatIndex,
+    bigBlindSeatIndex: state.bigBlindSeatIndex,
+    activePlayerId: state.activePlayerId,
+    currentHighestBet: state.currentHighestBet,
+    minRaiseIncrement: state.minRaiseIncrement,
+    lastFullBet: state.lastFullBet,
+    lastAggressorId: state.lastAggressorId,
+    blindLevel: state.blindLevel,
+    handsUntilNextBlind: state.handsUntilNextBlind,
+    tournamentWinnerId: state.tournamentWinnerId,
+    squidRound: state.squidRound,
     config: { ...state.config },
     players,
     communityCards: state.communityCards.map((c) => ({ ...c })),
@@ -463,13 +483,30 @@ function isSanitizedGameState(value: unknown): value is SanitizedGameState {
   );
 }
 
+// CHANGED: Validate relationships only after checking the complete snapshot shape.
+function hasValidSeatsAndCards(state: SanitizedGameState, viewer: string): boolean {
+  const { players, showdownResult: result } = state;
+  if (new Set(players.map(p => p.id)).size !== players.length ||
+    new Set(players.map(p => p.seatIndex)).size !== players.length) return false;
+  if (state.phase !== 'showdown' && (result || state.secondShowdownResult)) return false;
+  return players.every(p => {
+    if (!p.id.trim() || p.id in Object.prototype) return false;
+    if (!p.holeCards || p.id === viewer) return true;
+    if (!result || p.status === 'folded') return false;
+    return result.endedByFold
+      ? state.revealedPlayerIds.includes(p.id) && result.totalPayouts[p.id] > 0
+      : result.handResults.some(hand => hand.playerId === p.id);
+  });
+}
+
 export function isProtocolMessage(value: unknown): value is ProtocolMessage {
   if (!isRecord(value) || typeof value.type !== 'string') return false;
 
+  if (value.expectedSequence !== undefined && !isPositiveSafeInteger(value.expectedSequence)) return false; // CHANGED
   switch (value.type) {
     case 'JOIN_REQUEST':
       return (
-        isNonEmptyString(value.playerId) &&
+        isNonEmptyString(value.playerId) && !(value.playerId.trim() in Object.prototype) && // CHANGED
         typeof value.playerName === 'string' &&
         (value.preferredSeat === undefined ||
           (typeof value.preferredSeat === 'number' &&
@@ -537,8 +574,10 @@ export function isProtocolMessage(value: unknown): value is ProtocolMessage {
       return (
         isNonEmptyString(value.viewerPlayerId) &&
         isSanitizedGameState(value.state) && // CHANGED
+        hasValidSeatsAndCards(value.state, value.viewerPlayerId) && // CHANGED
         typeof value.sentAt === 'number' &&
         Number.isFinite(value.sentAt) &&
+        (value.turnRemainingMs === undefined || isNonNegativeSafeInteger(value.turnRemainingMs)) && // CHANGED
         (value.sequence === undefined || isPositiveSafeInteger(value.sequence)) && // CHANGED
         (value.ritDeadlineAt === undefined || // CHANGED
           (typeof value.ritDeadlineAt === 'number' &&
