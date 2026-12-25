@@ -308,10 +308,18 @@ export function createP2PRoomSession(options: P2PRoomOptions): P2PTransport {
     getPeers: () => Array.from(peers),
     getOpenRelayCount: () => {
       if (!relaySocketsGetter) return null;
-      const sockets = relaySocketsGetter();
+      let sockets: Record<string, RelaySocketLike | undefined> | null | undefined;
+      try {
+        sockets = relaySocketsGetter();
+      } catch {
+        return null;
+      }
+      if (!sockets || typeof sockets !== 'object') return null;
       let openCount = 0;
       for (const url of resolvedRelayUrls) {
-        if (sockets[url]?.readyState === 1) {
+        const altUrl = url.endsWith('/') ? url.slice(0, -1) : `${url}/`;
+        const socket = sockets[url] ?? sockets[altUrl];
+        if (socket?.readyState === 1) {
           openCount++;
         }
       }

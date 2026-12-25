@@ -616,10 +616,12 @@ function resolveEffectiveNickname(raw: string): string { // CHANGED
 }
 
 export const useTableStore = create<TableStoreState>((set, get) => {
-  const pushNotice = (level: RoomNoticeLevel, message: string, squidSettlementHandNumber?: number) => { // CHANGED
+  const pushNotice = (level: RoomNoticeLevel, message: string, squidSettlementHandNumber?: number): string => { // CHANGED
+    const notice = createNotice(level, message, squidSettlementHandNumber);
     set((s) => ({
-      notices: [...s.notices.slice(-3), createNotice(level, message, squidSettlementHandNumber)], // CHANGED
+      notices: [...s.notices.slice(-3), notice], // CHANGED
     }));
+    return notice.id;
   };
 
   const notifyBlindLevelUpIfNeeded = (
@@ -2026,20 +2028,37 @@ export const useTableStore = create<TableStoreState>((set, get) => {
         // CHANGED: This watermark follows the bound room, including restarts and reconnects.
         let lastSequence = 0;
         let lastLegacySentAt = -Infinity;
+        let slowNoticeId: string | null = null;
+
+        const isCurrentGuestAttempt = () =>
+          runtime.sessionGeneration === myGeneration && runtime.transport === transport;
+
+        const dismissSlowNotice = () => {
+          if (slowNoticeId !== null) {
+            const idToDismiss = slowNoticeId;
+            slowNoticeId = null;
+            get().dismissNotice(idToDismiss);
+          }
+        };
 
         if (joinSlowNoticeMs > 0 && joinSlowNoticeMs < joinTimeoutMs) {
-          runtime.guestSlowNoticeTimerId = setTimeout(() => {
-            runtime.guestSlowNoticeTimerId = null;
-            if (runtime.sessionGeneration !== myGeneration) return;
-            if (get().mode === 'guest' && !get().gameState) {
-              pushNotice('info', t('notice.joinSlowConnecting'));
+          const slowTimerId = setTimeout(() => {
+            if (!isCurrentGuestAttempt()) return;
+            if (runtime.guestSlowNoticeTimerId === slowTimerId) {
+              runtime.guestSlowNoticeTimerId = null;
+            }
+            if (get().mode === 'guest' && !get().gameState && runtime.hostPeerId === null) {
+              slowNoticeId = pushNotice('info', t('notice.joinSlowConnecting'));
             }
           }, joinSlowNoticeMs);
+          runtime.guestSlowNoticeTimerId = slowTimerId;
         }
 
-        runtime.guestTimeoutId = setTimeout(() => {
-          runtime.guestTimeoutId = null;
-          if (runtime.sessionGeneration !== myGeneration) return;
+        const timeoutId = setTimeout(() => {
+          if (!isCurrentGuestAttempt()) return;
+          if (runtime.guestTimeoutId === timeoutId) {
+            runtime.guestTimeoutId = null;
+          }
           clearGuestSlowNoticeTimer();
           clearGuestRetryTimer();
           if (get().mode === 'guest' && !get().gameState) {
@@ -2063,13 +2082,17 @@ export const useTableStore = create<TableStoreState>((set, get) => {
             });
           }
         }, joinTimeoutMs);
+        runtime.guestTimeoutId = timeoutId;
 
-        runtime.guestRetryTimerId = setInterval(() => {
-          if (
-            runtime.sessionGeneration !== myGeneration ||
-            get().mode !== 'guest' ||
-            get().gameState
-          ) {
+        const retryTimerId = setInterval(() => {
+          if (!isCurrentGuestAttempt()) {
+            clearInterval(retryTimerId);
+            if (runtime.guestRetryTimerId === retryTimerId) {
+              runtime.guestRetryTimerId = null;
+            }
+            return;
+          }
+          if (get().mode !== 'guest' || get().gameState) {
             clearGuestRetryTimer();
             return;
           }
@@ -2078,6 +2101,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
             sendJoin(pid);
           }
         }, joinRetryIntervalMs);
+        runtime.guestRetryTimerId = retryTimerId;
 
         runtime.unsubscribers.push(
           transport.onStateChange((p2pState, err) => {
@@ -2110,13 +2134,17 @@ export const useTableStore = create<TableStoreState>((set, get) => {
             sendJoin(peerId);
           }),
           transport.onPeerLeave((peerId) => {
-            if (runtime.sessionGeneration !== myGeneration) return;
+            if (!isCurrentGuestAttempt()) return;
             const remaining = transport.getPeers().length;
             set({ peerCount: remaining });
-            if (runtime.hostPeerId === peerId || (runtime.hostPeerId && remaining === 0)) {
+            if (
+              !get().hostOffline &&
+              (runtime.hostPeerId === peerId || (runtime.hostPeerId && remaining === 0))
+            ) {
               clearGuestTimeout();
               clearGuestSlowNoticeTimer();
               clearGuestRetryTimer();
+              dismissSlowNotice();
               runtime.guestRitTiming = null; // CHANGED
               set({
                 hostOffline: true,
@@ -2149,6 +2177,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
               clearGuestTimeout();
               clearGuestSlowNoticeTimer();
               clearGuestRetryTimer();
+              dismissSlowNotice();
               const prevState = get().gameState;
               const activePlayer = msg.state.players.find(
                 (p) => p.id === msg.state.activePlayerId
@@ -2226,6 +2255,8 @@ export const useTableStore = create<TableStoreState>((set, get) => {
             ) {
               if (msg.code === 'QUEUED_FOR_NEXT_HAND') {
                 runtime.hostPeerId ??= peerId;
+                clearGuestSlowNoticeTimer();
+                dismissSlowNotice();
                 set({ connectionPhase: 'waiting_for_host', connectionError: null });
               }
               pushNotice(msg.level, t(ROOM_NOTICE_KEYS.get(msg.code) ?? 'notice.hostNotice')); // CHANGED

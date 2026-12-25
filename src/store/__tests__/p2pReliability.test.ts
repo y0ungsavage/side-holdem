@@ -627,4 +627,147 @@ describe('P2P reliability, retries, timeout teardown, and deduplication', () => 
     expect(useTableStore.getState().notices).toHaveLength(1);
     expect(useTableStore.getState().notices[0].message).toBe(t('notice.joinSlowConnecting'));
   });
+
+  it('prevents stale timer and interval callbacks from clobbering a newer join attempt', () => {
+    const capturedTimeouts: Array<() => void> = [];
+    const capturedIntervals: Array<() => void> = [];
+    const origSetTimeout = globalThis.setTimeout;
+    const origSetInterval = globalThis.setInterval;
+
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof fn === 'function') {
+        capturedTimeouts.push(() => fn(...args));
+      }
+      return origSetTimeout(fn, delay, ...(args as []));
+    }) as typeof setTimeout);
+
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((
+      fn: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof fn === 'function') {
+        capturedIntervals.push(() => fn(...args));
+      }
+      return origSetInterval(fn, delay, ...(args as []));
+    }) as typeof setInterval);
+
+    try {
+      const firstHarness = createHarness();
+      const secondHarness = createHarness();
+
+      useTableStore.getState().joinGuestRoom('A2B3', {
+        roomFactory: firstHarness.factory,
+      });
+      const staleTimeouts = [...capturedTimeouts];
+      const staleIntervals = [...capturedIntervals];
+      expect(staleTimeouts.length).toBeGreaterThanOrEqual(2);
+      expect(staleIntervals.length).toBeGreaterThanOrEqual(1);
+
+      // Start a newer guest attempt before stale callbacks are manually invoked
+      useTableStore.getState().joinGuestRoom('C4D5', {
+        roomFactory: secondHarness.factory,
+      });
+      secondHarness.emitJoin('new-host');
+      expect(secondHarness.sendMock).toHaveBeenCalledTimes(1);
+
+      // Invoke all stale callbacks from the first attempt
+      for (const cb of staleTimeouts) cb();
+      for (const cb of staleIntervals) cb();
+
+      // Newer attempt must still be active, have no error/slow notice, and keep retrying
+      expect(useTableStore.getState().mode).toBe('guest');
+      expect(useTableStore.getState().roomCode).toBe('C4D5');
+      expect(useTableStore.getState().connectionError).toBeNull();
+      expect(useTableStore.getState().notices).toHaveLength(0);
+
+      vi.advanceTimersByTime(GUEST_JOIN_RETRY_INTERVAL_MS);
+      expect(secondHarness.sendMock).toHaveBeenCalledTimes(2);
+
+      // Newer attempt's own 15s slow notice and 30s timeout must still be intact
+      vi.advanceTimersByTime(GUEST_JOIN_SLOW_NOTICE_MS - GUEST_JOIN_RETRY_INTERVAL_MS);
+      expect(useTableStore.getState().notices).toHaveLength(1);
+      expect(useTableStore.getState().notices[0].message).toBe(t('notice.joinSlowConnecting'));
+
+      vi.advanceTimersByTime(GUEST_JOIN_TIMEOUT_MS - GUEST_JOIN_SLOW_NOTICE_MS);
+      expect(secondHarness.leaveMock).toHaveBeenCalledTimes(1);
+      expect(useTableStore.getState().mode).toBe('lobby');
+    } finally {
+      setTimeoutSpy.mockRestore();
+      setIntervalSpy.mockRestore();
+    }
+  });
+
+  it('clears the 15s slow-connection timer on host QUEUED_FOR_NEXT_HAND and dismisses an active slow notice on snapshot', () => {
+    // Case A: queue-ack before 15s suppresses the 15s slow-connection notice
+    const queuedHarness = createHarness();
+    useTableStore.getState().joinGuestRoom('Q5A6', {
+      roomFactory: queuedHarness.factory,
+    });
+
+    queuedHarness.emitJoin('host-peer');
+    vi.advanceTimersByTime(5_000);
+    queuedHarness.emitMsg(
+      {
+        type: 'ROOM_NOTICE',
+        level: 'info',
+        code: 'QUEUED_FOR_NEXT_HAND',
+        message: '牌局进行中，本手结束后将自动入座',
+        timestamp: Date.now(),
+      },
+      'host-peer'
+    );
+
+    vi.advanceTimersByTime(15_000);
+    const slowNotices = useTableStore
+      .getState()
+      .notices.filter((n) => n.message === t('notice.joinSlowConnecting'));
+    expect(slowNotices).toHaveLength(0);
+
+    // Case B: slow notice shown at 15s is dismissed immediately when STATE_SNAPSHOT arrives
+    const snapHarness = createHarness();
+    useTableStore.getState().joinGuestRoom('S7N8', {
+      roomFactory: snapHarness.factory,
+    });
+    vi.advanceTimersByTime(GUEST_JOIN_SLOW_NOTICE_MS);
+    expect(useTableStore.getState().notices).toHaveLength(1);
+    expect(useTableStore.getState().notices[0].message).toBe(t('notice.joinSlowConnecting'));
+
+    snapHarness.emitJoin('host-peer');
+    snapHarness.emitMsg(makeSnapshot('guest-p1', 0), 'host-peer');
+    expect(
+      useTableStore.getState().notices.filter((n) => n.message === t('notice.joinSlowConnecting'))
+    ).toHaveLength(0);
+  });
+
+  it('emits only one offline notice when bound host departs and an unrelated last peer departs later', () => {
+    const harness = createHarness();
+    useTableStore.getState().joinGuestRoom('D8P9', {
+      roomFactory: harness.factory,
+    });
+
+    harness.emitJoin('host-peer');
+    harness.emitJoin('other-guest-peer');
+    harness.emitMsg(makeSnapshot('guest-p1', 1), 'host-peer');
+    expect(useTableStore.getState().peerCount).toBe(2);
+
+    // Bound host departs first while another peer is still connected
+    harness.emitLeave('host-peer');
+    expect(useTableStore.getState().hostOffline).toBe(true);
+    expect(useTableStore.getState().peerCount).toBe(1);
+    expect(
+      useTableStore.getState().notices.filter((n) => n.message === t('table.hostOffline'))
+    ).toHaveLength(1);
+
+    // Unrelated last peer departs afterward -> must NOT emit a second offline notice
+    harness.emitLeave('other-guest-peer');
+    expect(useTableStore.getState().peerCount).toBe(0);
+    expect(
+      useTableStore.getState().notices.filter((n) => n.message === t('table.hostOffline'))
+    ).toHaveLength(1);
+  });
 });

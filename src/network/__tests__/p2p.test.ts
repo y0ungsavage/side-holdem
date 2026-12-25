@@ -275,6 +275,26 @@ describe('p2p networking', () => {
         Object.fromEntries(DEFAULT_NOSTR_RELAY_URLS.map((url) => [url, { readyState: 3 }])),
     });
     expect(defaultPoolAllClosed.getOpenRelayCount?.()).toBe(0);
+
+    const trailingSlashSockets = createP2PRoomSession({
+      roomCode: 'RL28',
+      roomFactory: harness.factory,
+      relayUrls: ['wss://nos.lol', 'wss://yabu.me/v2'],
+      relaySocketsGetter: () => ({
+        'wss://nos.lol/': { readyState: 1 },
+        'wss://yabu.me/v2': { readyState: 3 },
+      }),
+    });
+    expect(trailingSlashSockets.getOpenRelayCount?.()).toBe(1);
+
+    const throwingGetter = createP2PRoomSession({
+      roomCode: 'RL29',
+      roomFactory: harness.factory,
+      relaySocketsGetter: () => {
+        throw new Error('socket map unavailable');
+      },
+    });
+    expect(throwingGetter.getOpenRelayCount?.()).toBeNull();
   });
 
   it('still calls room.leave() and clears listeners if a state listener throws during leave', async () => {
