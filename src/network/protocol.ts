@@ -1,6 +1,7 @@
 import { RANKS, SUITS } from '../engine/deck'; // CHANGED
 import type {
   ActionType,
+  AiDifficulty,
   BotStyle,
   GamePhase,
   GameState,
@@ -133,8 +134,10 @@ export function toRoomNamespace(code: string): string {
 }
 
 function cloneVisiblePlayer(player: PlayerState, revealHoleCards: boolean): PlayerState {
+  // Strip Host-only botStyle on the wire for backward compatibility with older Guests and persona anti-peek.
+  const { botStyle: _botStyle, ...publicPlayer } = player;
   return {
-    ...player,
+    ...publicPlayer,
     holeCards:
       revealHoleCards && player.holeCards
         ? [{ ...player.holeCards[0] }, { ...player.holeCards[1] }]
@@ -288,7 +291,16 @@ function isNonEmptyString(value: unknown): value is string {
 // CHANGED: Validate the complete wire shape before the transport dispatches snapshots.
 const VALID_PHASES = new Set<GamePhase>(['waiting', 'preflop', 'flop', 'turn', 'river', 'showdown']);
 const VALID_PLAYER_STATUSES = new Set<PlayerStatus>(['active', 'folded', 'all_in', 'sitting_out', 'busted']);
-const VALID_BOT_STYLES = new Set<BotStyle>(['tight-aggressive', 'loose-passive', 'balanced']);
+const VALID_BOT_STYLES = new Set<BotStyle>([
+  'tight-aggressive',
+  'loose-aggressive',
+  'calling-station',
+  'nit',
+  'balanced',
+  'aggressive',
+  'loose-passive',
+]);
+const VALID_AI_DIFFICULTIES = new Set<AiDifficulty>(['casual', 'regular', 'shark']);
 const VALID_VARIANTS = new Set<GameVariant>(['standard', 'short_deck']);
 const VALID_TABLE_MODES = new Set<TableMode>(['tournament', 'cash']);
 
@@ -339,7 +351,8 @@ function isTableConfig(value: unknown): value is TableConfig {
     value.rebuyAmount > 0 &&
     isNonNegativeSafeInteger(value.blindIntervalHands) &&
     typeof value.squidGameEnabled === 'boolean' &&
-    typeof value.runItTwiceEnabled === 'boolean'
+    typeof value.runItTwiceEnabled === 'boolean' &&
+    (value.aiDifficulty === undefined || VALID_AI_DIFFICULTIES.has(value.aiDifficulty as AiDifficulty))
   );
 }
 
@@ -447,7 +460,15 @@ function isRunItTwicePrompt(value: unknown): boolean {
 }
 
 function isSanitizedGameState(value: unknown): value is SanitizedGameState {
-  if (!isRecord(value) || 'deck' in value || !isTableConfig(value.config)) return false;
+  if (
+    !isRecord(value) ||
+    'deck' in value ||
+    'playerHistory' in value ||
+    'handActions' in value ||
+    !isTableConfig(value.config)
+  ) {
+    return false;
+  }
   const { maxPlayers } = value.config;
   return (
     isNonNegativeSafeInteger(value.handNumber) &&

@@ -507,4 +507,87 @@ describe('P2P Protocol & Anti-Peek Sanitizer', () => {
       })
     ).toBe(false);
   });
+
+  it('strips Host-local playerHistory, handActions, and botStyle on wire and validates all 7 BotStyle values', () => {
+    const rng = createSeededRng(77);
+    let state = createTable({
+      config: { maxPlayers: 6, smallBlind: 10, bigBlind: 20, startingStack: 1000 },
+      fillBots: true,
+    });
+    state = startHand(state, rng);
+    const actor = state.activePlayerId!;
+    state = applyAction(state, actor, { type: 'raise', amount: 60 });
+
+    // Confirm authoritative state tracks Host-local profiling data and bot personas
+    expect(state.playerHistory && Object.keys(state.playerHistory).length).toBeGreaterThan(0);
+    expect(state.handActions && state.handActions.length).toBeGreaterThan(0);
+    expect(state.players.some((p) => p.botStyle !== undefined)).toBe(true);
+
+    const viewerId = state.players[0].id;
+    const snap = sanitizeStateForPlayer(state, viewerId);
+
+    // Host-local AI state and botStyle must never appear on the wire
+    expect('playerHistory' in snap).toBe(false);
+    expect('handActions' in snap).toBe(false);
+    expect(snap.players.every((p) => !('botStyle' in p) && p.botStyle === undefined)).toBe(true);
+
+    const envelope = {
+      type: 'STATE_SNAPSHOT' as const,
+      viewerPlayerId: viewerId,
+      state: snap,
+      sentAt: 600,
+    };
+    expect(isProtocolMessage(envelope)).toBe(true);
+
+    // Reject snapshots leaking playerHistory or handActions onto the wire
+    expect(
+      isProtocolMessage({ ...envelope, state: { ...snap, playerHistory: {} } })
+    ).toBe(false);
+    expect(
+      isProtocolMessage({ ...envelope, state: { ...snap, playerHistory: undefined } })
+    ).toBe(false);
+    expect(
+      isProtocolMessage({ ...envelope, state: { ...snap, handActions: [] } })
+    ).toBe(false);
+    expect(
+      isProtocolMessage({ ...envelope, state: { ...snap, handActions: undefined } })
+    ).toBe(false);
+
+    // Accept all 7 BotStyle values if received from another peer, reject invalid ones
+    const allStyles = [
+      'tight-aggressive',
+      'loose-aggressive',
+      'calling-station',
+      'nit',
+      'balanced',
+      'aggressive',
+      'loose-passive',
+    ] as const;
+    for (const style of allStyles) {
+      const players = snap.players.map((p, idx) => (idx === 0 ? { ...p, botStyle: style } : p));
+      expect(isProtocolMessage({ ...envelope, state: { ...snap, players } })).toBe(true);
+    }
+    const invalidStylePlayers = snap.players.map((p, idx) =>
+      idx === 0 ? { ...p, botStyle: 'maniac' } : p
+    );
+    expect(
+      isProtocolMessage({ ...envelope, state: { ...snap, players: invalidStylePlayers } })
+    ).toBe(false);
+
+    // Validate optional config.aiDifficulty
+    for (const aiDifficulty of ['casual', 'regular', 'shark'] as const) {
+      expect(
+        isProtocolMessage({
+          ...envelope,
+          state: { ...snap, config: { ...snap.config, aiDifficulty } },
+        })
+      ).toBe(true);
+    }
+    expect(
+      isProtocolMessage({
+        ...envelope,
+        state: { ...snap, config: { ...snap.config, aiDifficulty: 'godmode' } },
+      })
+    ).toBe(false);
+  });
 });

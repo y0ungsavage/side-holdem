@@ -9,8 +9,10 @@ import type {
   CreateTableOptions,
   GamePhase,
   GameState,
+  HandActionRecord,
   LegalActions,
   PlayerActionInput,
+  PlayerHandObservation,
   PlayerState,
   Pot,
   PotPayout,
@@ -38,14 +40,20 @@ export const DEFAULT_TABLE_CONFIG: TableConfig = {
   blindIntervalHands: 0,
   squidGameEnabled: false,
   runItTwiceEnabled: false,
+  aiDifficulty: 'shark',
 };
+
+const MAX_OPPONENT_HISTORY_HANDS = 20;
 
 const MAX_TOTAL_TABLE_POINTS = Number.MAX_SAFE_INTEGER; // CHANGED
 
 const DEFAULT_BOT_STYLES: readonly BotStyle[] = [
   'tight-aggressive',
-  'loose-passive',
+  'loose-aggressive',
+  'calling-station',
+  'nit',
   'balanced',
+  'aggressive',
 ];
 
 export function getBlindMultiplier(level: number): number {
@@ -89,6 +97,139 @@ function cloneShowdownResult(result: ShowdownResult | null): ShowdownResult | nu
   };
 }
 
+function clonePlayerHistory(
+  history?: Record<string, PlayerHandObservation[]>
+): Record<string, PlayerHandObservation[]> {
+  if (!history) return {};
+  const copy: Record<string, PlayerHandObservation[]> = {};
+  for (const [id, list] of Object.entries(history)) {
+    copy[id] = list.map((obs) => ({ ...obs }));
+  }
+  return copy;
+}
+
+function recordHandStartObservations(
+  history: Record<string, PlayerHandObservation[]>,
+  playerIds: readonly string[],
+  handNumber: number
+): Record<string, PlayerHandObservation[]> {
+  const next = clonePlayerHistory(history);
+  for (const id of playerIds) {
+    const existing = next[id] ?? [];
+    if (existing.length > 0 && existing[existing.length - 1].handNumber === handNumber) {
+      continue;
+    }
+    const updated = [
+      ...existing,
+      {
+        handNumber,
+        vpip: false,
+        pfr: false,
+        preflopShove: false,
+        postflopShove: false,
+        overbet: false,
+        aggressionActions: 0,
+        passiveActions: 0,
+      },
+    ];
+    next[id] =
+      updated.length > MAX_OPPONENT_HISTORY_HANDS
+        ? updated.slice(-MAX_OPPONENT_HISTORY_HANDS)
+        : updated;
+  }
+  return next;
+}
+
+function recordPublicActionObservation(
+  state: GameState,
+  playerId: string,
+  street: GamePhase,
+  actionType: ActionType,
+  recordedAmount: number,
+  addedChips: number,
+  prevHighestBet: number,
+  newCurrentBet: number,
+  isAllInNow: boolean,
+  potBefore: number
+): void {
+  const wasShove = actionType === 'all_in' || (isAllInNow && addedChips > 0);
+  const wasAggressive =
+    actionType === 'bet' ||
+    actionType === 'raise' ||
+    (actionType === 'all_in' && newCurrentBet > prevHighestBet);
+  const wasOverbet =
+    wasAggressive &&
+    (addedChips >= potBefore * 1.15 ||
+      (street === 'preflop' && newCurrentBet >= state.config.bigBlind * 6));
+
+  const record: HandActionRecord = {
+    playerId,
+    street,
+    type: actionType,
+    amount: recordedAmount,
+    potBefore,
+    wasOverbet,
+    wasShove,
+  };
+  state.handActions = [...(state.handActions ?? []), record];
+
+  const history = state.playerHistory ?? {};
+  const list = history[playerId] ?? [];
+  let obs =
+    list.length > 0 && list[list.length - 1].handNumber === state.handNumber
+      ? list[list.length - 1]
+      : null;
+  if (!obs) {
+    obs = {
+      handNumber: state.handNumber,
+      vpip: false,
+      pfr: false,
+      preflopShove: false,
+      postflopShove: false,
+      overbet: false,
+      aggressionActions: 0,
+      passiveActions: 0,
+    };
+    list.push(obs);
+    if (list.length > MAX_OPPONENT_HISTORY_HANDS) {
+      list.splice(0, list.length - MAX_OPPONENT_HISTORY_HANDS);
+    }
+    history[playerId] = list;
+  }
+
+  if (street === 'preflop') {
+    if (
+      actionType === 'call' ||
+      actionType === 'bet' ||
+      actionType === 'raise' ||
+      actionType === 'all_in'
+    ) {
+      obs.vpip = true;
+    }
+    if (wasAggressive) {
+      obs.pfr = true;
+    }
+    if (wasShove && newCurrentBet > prevHighestBet) {
+      obs.preflopShove = true;
+    }
+  } else {
+    if (wasShove && newCurrentBet > prevHighestBet) {
+      obs.postflopShove = true;
+    }
+    if (wasOverbet) {
+      obs.overbet = true;
+    }
+  }
+
+  if (wasAggressive) {
+    obs.aggressionActions += 1;
+  } else if (actionType === 'call' || actionType === 'check') {
+    obs.passiveActions += 1;
+  }
+
+  state.playerHistory = history;
+}
+
 function cloneState(state: GameState): GameState {
   return {
     ...state,
@@ -121,6 +262,8 @@ function cloneState(state: GameState): GameState {
             : {}),
         }
       : null,
+    playerHistory: clonePlayerHistory(state.playerHistory),
+    handActions: (state.handActions ?? []).map((a) => ({ ...a })),
   };
 }
 
@@ -347,6 +490,8 @@ export function createTable(options: CreateTableOptions = {}): GameState {
     secondBoard: null,
     secondShowdownResult: null,
     runItTwicePrompt: null,
+    playerHistory: {},
+    handActions: [],
   };
 }
 
@@ -1060,6 +1205,12 @@ export function startHand(state: GameState, rng?: Rng): GameState { // CHANGED: 
   next.secondBoard = null;
   next.secondShowdownResult = null;
   next.runItTwicePrompt = null;
+  next.handActions = [];
+  next.playerHistory = recordHandStartObservations(
+    next.playerHistory ?? {},
+    dealOrder.map((p) => p.id),
+    next.handNumber
+  );
   next.pots = calculatePots(next.players);
 
   const activePlayers = next.players.filter((p) => p.status === 'active');
@@ -1240,6 +1391,12 @@ export function applyAction(
   const next = cloneState(state);
   const player = next.players.find((p) => p.id === playerId)!;
   const street = next.phase;
+  const potBefore = Math.max(
+    next.config.bigBlind,
+    next.pots.reduce((sum, pot) => sum + pot.amount, 0)
+  );
+  const prevBet = player.currentBet;
+  const prevHighestBetBeforeAction = next.currentHighestBet;
   let recordedAmount = 0;
 
   switch (input.type) {
@@ -1334,6 +1491,18 @@ export function applyAction(
     amount: recordedAmount,
     street,
   };
+  recordPublicActionObservation(
+    next,
+    playerId,
+    street,
+    input.type,
+    recordedAmount,
+    Math.max(0, player.currentBet - prevBet),
+    prevHighestBetBeforeAction,
+    player.currentBet,
+    player.status === 'all_in',
+    potBefore
+  );
   next.pots = calculatePots(next.players);
 
   const contenders = next.players.filter(

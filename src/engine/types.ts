@@ -24,7 +24,16 @@ export type GameVariant = 'standard' | 'short_deck';
 
 export type TableMode = 'tournament' | 'cash';
 
-export type BotStyle = 'tight-aggressive' | 'loose-passive' | 'balanced';
+export type AiDifficulty = 'casual' | 'regular' | 'shark';
+
+export type BotStyle =
+  | 'tight-aggressive'
+  | 'loose-aggressive'
+  | 'calling-station'
+  | 'nit'
+  | 'balanced'
+  | 'aggressive'
+  | 'loose-passive';
 
 export type PlayerStatus = 'active' | 'folded' | 'all_in' | 'sitting_out' | 'busted';
 
@@ -137,6 +146,8 @@ export interface TableConfig {
   squidGameEnabled: boolean;
   /** Enables Run It Twice on all-in runouts with >= 2 contenders */
   runItTwiceEnabled: boolean;
+  /** AI difficulty tier ('casual' | 'regular' | 'shark'); defaults to 'shark' when omitted */
+  aiDifficulty?: AiDifficulty;
 }
 
 export interface SquidSettlement {
@@ -153,6 +164,34 @@ export interface LastActionRecord {
   type: ActionType;
   amount: number;
   street: GamePhase;
+}
+
+/**
+ * Rolling public-action summary for a single player in one hand.
+ * Contains strictly public betting actions (never hidden cards).
+ */
+export interface PlayerHandObservation {
+  handNumber: number;
+  vpip: boolean;
+  pfr: boolean;
+  preflopShove: boolean;
+  postflopShove: boolean;
+  overbet: boolean;
+  aggressionActions: number;
+  passiveActions: number;
+}
+
+/**
+ * Public action record within the current hand for in-hand line reading.
+ */
+export interface HandActionRecord {
+  playerId: string;
+  street: GamePhase;
+  type: ActionType;
+  amount: number;
+  potBefore: number;
+  wasOverbet: boolean;
+  wasShove: boolean;
 }
 
 export interface RunItTwicePrompt {
@@ -203,13 +242,17 @@ export interface GameState {
   secondShowdownResult: ShowdownResult | null;
   /** Pending or resolved Run It Twice consent state during an all-in runout; null otherwise */
   runItTwicePrompt: RunItTwicePrompt | null;
+  /** Rolling buffer of public-action observations per player (up to 20 recent hands) for Host-local AI opponent modeling */
+  playerHistory?: Record<string, PlayerHandObservation[]>;
+  /** Public action sequence in the current hand for Host-local in-hand line reading */
+  handActions?: HandActionRecord[];
 }
 
 /**
  * Redacted state safe to transmit from Host to a specific peer.
- * Never includes remaining deck cards or unauthorized opponents' hole cards.
+ * Never includes remaining deck cards, Host-local AI profiling state, or unauthorized opponents' hole cards.
  */
-export type SanitizedGameState = Omit<GameState, 'deck'>;
+export type SanitizedGameState = Omit<GameState, 'deck' | 'playerHistory' | 'handActions'>;
 
 export interface SeatSetupInput {
   id: string;
