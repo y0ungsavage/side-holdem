@@ -273,6 +273,10 @@ interface RuntimeContext {
   unsubscribers: Array<() => void>;
 }
 
+export function getConnectionDiagnostics() { // CHANGED
+  return runtime.transport?.diagnostics?.();
+}
+
 const runtime: RuntimeContext = {
   authoritativeState: null,
   transport: null,
@@ -2064,13 +2068,16 @@ export const useTableStore = create<TableStoreState>((set, get) => {
           clearGuestRetryTimer();
           if (get().mode === 'guest' && !get().gameState) {
             const hadPeers = transport.getPeers().length > 0 || runtime.hostPeerId !== null;
+            const iceStalled = transport.diagnostics?.().discovered; // CHANGED
             const openRelays = transport.getOpenRelayCount?.() ?? null;
             cleanupRuntime();
             const errorCode = hadPeers
               ? 'handshake_timeout'
-              : openRelays === 0
-                ? 'relay_unreachable'
-                : 'join_timeout';
+              : iceStalled
+                ? 'ice_failed'
+                : openRelays === 0
+                  ? 'relay_unreachable'
+                  : 'join_timeout';
             set({
               mode: 'lobby',
               roomCode: null,

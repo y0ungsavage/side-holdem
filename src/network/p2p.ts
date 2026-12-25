@@ -1,19 +1,10 @@
-import {
-  getRelaySockets,
-  joinRoom,
-  selfId as trysteroSelfId,
-  type BaseRoomConfig,
-  type RelayConfig,
-  type TurnConfig,
-} from 'trystero/nostr';
+import { dualRoom } from './dualRoom'; // CHANGED
+import { selfId as trysteroSelfId } from './trystero';
+import type { Diagnostics } from './ice';
+import type { BaseRoomConfig, RelayConfig, TurnConfig } from 'trystero';
 import { getLocale, t, type Locale } from '../i18n';
 import { isProtocolMessage, toRoomNamespace, type ProtocolMessage } from './protocol';
 
-/**
- * Signaling strategy: `trystero/nostr`
- * - Pure browser ESM (`@noble/secp256k1` + native WebSocket + WebCrypto), requiring zero Node.js polyfills or `eval`.
- * - Bundles cleanly in Vite for MV3 Chrome/Edge Side Panel CSP compliance.
- */
 export const DEFAULT_APP_ID = 'side-holdem-p2p-v1' as const;
 export const DEFAULT_ACTION_NAMESPACE = 'sh-msg-v1' as const;
 
@@ -67,17 +58,12 @@ export const DEFAULT_NOSTR_RELAY_URLS: readonly string[] = [
 
 export const DEFAULT_RELAY_REDUNDANCY = DEFAULT_NOSTR_RELAY_URLS.length;
 
-/**
- * Public STUN servers for WebRTC ICE candidate discovery.
- * Uses mainland-China-reachable STUN servers plus Cloudflare so ICE gathering
- * completes quickly without VPN instead of stalling on blocked Google STUN timeouts.
- */
+// CHANGED: Keep a small UDP pool with regional and international endpoints.
 export const DEFAULT_RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.miwifi.com:3478' },
-    { urls: 'stun:stun.qq.com:3478' },
     { urls: 'stun:stun.chat.bilibili.com:3478' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:stun.nextcloud.com:3478' },
   ],
 };
 
@@ -144,6 +130,7 @@ export interface TrysteroRoomLike {
   onPeerJoin: (fn: (peerId: string) => void) => void;
   onPeerLeave: (fn: (peerId: string) => void) => void;
   leave: () => Promise<void> | void;
+  diagnostics?: () => Diagnostics; // CHANGED
   getPeers?: () => Record<string, unknown>;
 }
 
@@ -174,6 +161,7 @@ export interface P2PTransport {
   readonly selfId: string;
   getState: () => P2PConnectionState;
   getPeers: () => string[];
+  diagnostics?: () => Diagnostics; // CHANGED
   getOpenRelayCount?: () => number | null;
   onStateChange: (cb: (state: P2PConnectionState, error?: string | null) => void) => () => void;
   onPeerJoin: (cb: (peerId: string) => void) => () => void;
@@ -214,13 +202,7 @@ export function createP2PRoomSession(options: P2PRoomOptions): P2PTransport {
   const roomCode = normalizeRoomCode(options.roomCode);
   const namespace = toRoomNamespace(roomCode);
   const resolvedSelfId = options.selfId ?? trysteroSelfId;
-  const factory: TrysteroRoomFactory =
-    options.roomFactory ?? ((cfg, id) => joinRoom(cfg, id) as unknown as TrysteroRoomLike);
-  const relaySocketsGetter =
-    options.relaySocketsGetter ??
-    (options.roomFactory
-      ? undefined
-      : () => getRelaySockets() as Record<string, RelaySocketLike | undefined>);
+  const relaySocketsGetter = options.relaySocketsGetter;
 
   let state: P2PConnectionState = 'connecting';
   let lastError: string | null = null;
@@ -241,7 +223,7 @@ export function createP2PRoomSession(options: P2PRoomOptions): P2PTransport {
     }
   };
 
-  let room: TrysteroRoomLike;
+  let room: TrysteroRoomLike | undefined;
   let sendAction: TrysteroActionSender<unknown>;
   let resolvedRelayUrls: string[] = [];
 
@@ -259,7 +241,9 @@ export function createP2PRoomSession(options: P2PRoomOptions): P2PTransport {
       rtcConfig: options.rtcConfig ?? DEFAULT_RTC_CONFIG,
     };
 
-    room = factory(config, namespace);
+    room = options.roomFactory // CHANGED
+      ? options.roomFactory(config, namespace)
+      : dualRoom(config, namespace, error => setState('error', error));
 
     const [sender, receiver] = room.makeAction<unknown>(DEFAULT_ACTION_NAMESPACE);
     sendAction = sender;
@@ -294,6 +278,8 @@ export function createP2PRoomSession(options: P2PRoomOptions): P2PTransport {
       setState('connected', null);
     }
   } catch (err) {
+    hasLeft = true; // CHANGED
+    if (room) void Promise.resolve(room.leave()).catch(() => {});
     const message = err instanceof Error ? err.message : 'Failed to join P2P room';
     setState('error', message);
     throw err;
@@ -306,7 +292,12 @@ export function createP2PRoomSession(options: P2PRoomOptions): P2PTransport {
 
     getState: () => state,
     getPeers: () => Array.from(peers),
+    diagnostics: room.diagnostics, // CHANGED
     getOpenRelayCount: () => {
+      if (room.diagnostics) {
+        const { nostr, mqtt } = room.diagnostics();
+        return nostr + mqtt;
+      }
       if (!relaySocketsGetter) return null;
       let sockets: Record<string, RelaySocketLike | undefined> | null | undefined;
       try {

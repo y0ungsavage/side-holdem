@@ -19,6 +19,7 @@ import {
   getCommunityCardVisualState,
   getHoleCardVisualState,
 } from './showdownHighlight';
+import { ConnectionProgress } from './ConnectionProgress'; // CHANGED
 import { SquidToken } from './SquidToken';
 import {
   getDisplayedSquidPlayers, // CHANGED
@@ -358,13 +359,7 @@ export function PlayerList() {
           />
         )}
         <p className="text-sm font-medium text-slate-200">{statusMessage}</p>
-        {isConnecting && (
-          <p className="text-[11px] text-slate-400">
-            {connectionPhase === 'waiting_for_host'
-              ? t('table.connectingHandshakeSub')
-              : t('table.connectingRelaySub')}
-          </p>
-        )}
+        {isConnecting && <ConnectionProgress />}
       </div>
     );
   }
