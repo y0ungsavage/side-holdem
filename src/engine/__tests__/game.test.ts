@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BLIND_LEVEL_MULTIPLIERS,
   LEGENDARY_BOT_PROFILES,
@@ -41,6 +41,20 @@ function totalChipsOnTable(state: GameState): number {
 }
 
 describe('Texas Holdem Core Engine', () => {
+  // CHANGED: Production deals use browser entropy, seeded tests retain their RNG.
+  it('uses Web Crypto for default deals only', () => {
+    const table = createTable({ players: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }] });
+    const entropy = vi.spyOn(crypto, 'getRandomValues');
+    try {
+      startHand(table, createSeededRng(1));
+      expect(entropy).not.toHaveBeenCalled();
+      startHand(table);
+      expect(entropy).toHaveBeenCalled();
+    } finally {
+      entropy.mockRestore();
+    }
+  });
+
   it('enforces strict 5-9 maxPlayers bounds', () => {
     expect(() => createTable({ config: { maxPlayers: 4 } })).toThrow();
     expect(() => createTable({ config: { maxPlayers: 10 } })).toThrow();

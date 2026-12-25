@@ -97,6 +97,106 @@ describe('P2P reliability, retries, timeout teardown, and deduplication', () => 
     vi.useRealTimers();
   });
 
+  // CHANGED: Exercise host and guest callbacks through the wire validator.
+  function hostWithGuests(...ids: string[]) {
+    const h = createHarness();
+    useTableStore.getState().createHostRoom({ roomCode: 'D3D9', roomFactory: h.factory });
+    for (const id of ids) {
+      h.emitJoin(id);
+      h.emitMsg({ type: 'JOIN_REQUEST', playerId: id, playerName: id }, id);
+    }
+    return h;
+  }
+
+  it('keeps object prototype keys out of payout and vote maps', () => {
+    hostWithGuests('constructor', '__proto__', ' toString ');
+    expect(useTableStore.getState().gameState?.players).toHaveLength(1);
+  });
+
+  it('ignores duplicate join callbacks and late frames after peer departure', () => {
+    const h = createHarness();
+    useTableStore.getState().joinGuestRoom('D3D9', { roomFactory: h.factory });
+    h.emitJoin('host');
+    h.emitJoin('host');
+    expect.soft(h.sendMock).toHaveBeenCalledTimes(1);
+    h.emitMsg(makeSnapshot('guest-p1'), 'host');
+    h.emitLeave('host');
+    h.emitMsg({ ...makeSnapshot('guest-p1'), sequence: 2 }, 'host');
+    expect(useTableStore.getState().hostOffline).toBe(true);
+  });
+
+  it('ignores late queue notices once seated and echoes the accepted sequence', () => {
+    const h = createHarness();
+    useTableStore.getState().joinGuestRoom('D3D9', { roomFactory: h.factory });
+    h.emitJoin('host');
+    h.emitMsg(makeSnapshot('guest-p1'), 'host');
+    h.emitMsg({ type: 'ROOM_NOTICE', code: 'QUEUED_FOR_NEXT_HAND', level: 'info',
+      message: 'queued', timestamp: Date.now() }, 'host');
+    expect.soft(useTableStore.getState().connectionPhase).toBe('connected');
+    useTableStore.getState().performAction({ type: 'check' });
+    expect(h.sendMock).toHaveBeenLastCalledWith(expect.objectContaining({ expectedSequence: 1 }), 'host');
+  });
+
+  it('does not extend a human turn when another seat drops', () => {
+    const h = hostWithGuests('a', 'b');
+    useTableStore.getState().startNextHand();
+    const { turnDeadlineAt, gameState } = useTableStore.getState();
+    expect(turnDeadlineAt).toBeGreaterThan(Date.now());
+    vi.advanceTimersByTime(12000);
+    h.emitLeave(gameState?.activePlayerId === 'a' ? 'b' : 'a');
+    expect(useTableStore.getState().turnDeadlineAt).toBe(turnDeadlineAt);
+  });
+
+  // CHANGED: A resync in the middle of a turn must not show a fresh 25 seconds.
+  it('translates remaining turn time across host and guest wall clocks', () => {
+    const h = hostWithGuests('a');
+    useTableStore.getState().startNextHand();
+    vi.advanceTimersByTime(12000);
+    h.emitMsg({ type: 'JOIN_REQUEST', playerId: 'a', playerName: 'a' }, 'a');
+    const snapshot = h.sendMock.mock.calls.at(-1)![0];
+    expect.soft(snapshot.turnRemainingMs).toBe(13000);
+    useTableStore.getState().leaveTable();
+    useTableStore.setState({ localPlayerId: 'a' });
+    vi.setSystemTime(Date.now() + 60000);
+    const guest = createHarness();
+    useTableStore.getState().joinGuestRoom('D3D9', { roomFactory: guest.factory });
+    guest.emitJoin('host');
+    guest.emitMsg(snapshot, 'host');
+    expect(useTableStore.getState().turnDeadlineAt).toBe(Date.now() + 13000);
+    guest.emitLeave('host');
+    expect(useTableStore.getState().turnDeadlineAt).toBeNull();
+  });
+
+  it('rejects a replayed check when the big blind acts again on the flop', () => {
+    const h = hostWithGuests('a');
+    useTableStore.getState().startNextHand();
+    useTableStore.getState().performAction({ type: 'call' });
+    const expectedSequence = h.sendMock.mock.calls.at(-1)![0].sequence;
+    const check = { type: 'PLAYER_ACTION', playerId: 'a', handNumber: 1, action: { type: 'check' }, expectedSequence };
+    h.emitMsg(check, 'a');
+    expect(useTableStore.getState().gameState?.phase).toBe('flop');
+    h.emitMsg(check, 'a');
+    expect(useTableStore.getState().gameState?.activePlayerId).toBe('a');
+  });
+
+  it('limits guest start requests to the first deal and the bound identity', () => {
+    const h = hostWithGuests('a');
+    h.emitMsg({ type: 'START_HAND', requestedBy: 'other' }, 'a');
+    expect.soft(useTableStore.getState().gameState?.phase).toBe('waiting');
+    h.emitMsg({ type: 'START_HAND', requestedBy: 'a' }, 'a');
+    useTableStore.getState().performAction({ type: 'fold' });
+    h.emitMsg({ type: 'START_HAND', requestedBy: 'a' }, 'a');
+    expect(useTableStore.getState().gameState?.phase).toBe('showdown');
+  });
+
+  it('blocks a delayed reveal request for a previous fold win', () => {
+    const h = hostWithGuests('a');
+    useTableStore.getState().startNextHand();
+    useTableStore.getState().performAction({ type: 'fold' });
+    h.emitMsg({ type: 'SHOW_CARDS_REQUEST', playerId: 'a', expectedSequence: 1 }, 'a');
+    expect(useTableStore.getState().gameState?.revealedPlayerIds).toEqual([]);
+  });
+
   it('retries JOIN_REQUEST on peer join and interval until first valid snapshot arrives', () => {
     const harness = createHarness();
     useTableStore.getState().joinGuestRoom('R2T3', {

@@ -1529,6 +1529,9 @@ describe('useTableStore', () => {
     hostReceive((msg) => outgoing.push(msg));
     useTableStore.setState({ localPlayerId: 'guest-1' });
     useTableStore.getState().joinGuestRoom('RITC', { roomFactory: net.makeFactory('guest-peer') });
+    net.connectPeers('host-peer', 'guest-peer'); // CHANGED: Establish membership before sending frames.
+    net.connectPeers('other-peer', 'guest-peer');
+    outgoing.length = 0; // CHANGED: Only measure post-join timing messages.
     return { net, hostSend, otherSend, outgoing };
   }
 
@@ -1633,6 +1636,7 @@ describe('useTableStore', () => {
     useTableStore.getState().joinGuestRoom('RITD', { roomFactory: newRoom.makeFactory('guest-peer') });
     hostSend(next, 'guest-peer');
     expect(useTableStore.getState().gameState).toBeNull();
+    newRoom.connectPeers('new-host', 'guest-peer'); // CHANGED
     newHostSend({ ...waiting, sequence: 1 }, 'guest-peer');
     expect(useTableStore.getState().gameState).toEqual(waiting.state);
   });

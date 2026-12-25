@@ -223,7 +223,13 @@ export function createP2PRoomSession(options: P2PRoomOptions): P2PTransport {
     }
   };
 
-  let room: TrysteroRoomLike | undefined;
+  let room: TrysteroRoomLike | undefined; // CHANGED
+  const leaveRoom = () => {
+    if (!room) return;
+    // CHANGED: dualRoom removes the inner Trystero listener itself.
+    if (options.roomFactory) globalThis.removeEventListener?.('beforeunload', room.leave);
+    return room.leave();
+  };
   let sendAction: TrysteroActionSender<unknown>;
   let resolvedRelayUrls: string[] = [];
 
@@ -249,7 +255,7 @@ export function createP2PRoomSession(options: P2PRoomOptions): P2PTransport {
     sendAction = sender;
 
     room.onPeerJoin((peerId) => {
-      if (hasLeft) return;
+      if (hasLeft || peers.has(peerId)) return; // CHANGED
       peers.add(peerId);
       for (const cb of peerJoinListeners) {
         cb(peerId);
@@ -257,15 +263,14 @@ export function createP2PRoomSession(options: P2PRoomOptions): P2PTransport {
     });
 
     room.onPeerLeave((peerId) => {
-      if (hasLeft) return;
-      peers.delete(peerId);
+      if (hasLeft || !peers.delete(peerId)) return; // CHANGED
       for (const cb of peerLeaveListeners) {
         cb(peerId);
       }
     });
 
     receiver((payload, peerId) => {
-      if (hasLeft) return;
+      if (hasLeft || !peers.has(peerId)) return; // CHANGED: Discard frames after departure.
       if (!isProtocolMessage(payload)) {
         return;
       }
@@ -278,8 +283,12 @@ export function createP2PRoomSession(options: P2PRoomOptions): P2PTransport {
       setState('connected', null);
     }
   } catch (err) {
-    hasLeft = true; // CHANGED
-    if (room) void Promise.resolve(room.leave()).catch(() => {});
+    hasLeft = true; // CHANGED: Stop callbacks during partial setup teardown.
+    try {
+      void leaveRoom()?.catch(() => {});
+    } catch {
+      // Preserve the setup error.
+    }
     const message = err instanceof Error ? err.message : 'Failed to join P2P room';
     setState('error', message);
     throw err;
@@ -369,11 +378,7 @@ export function createP2PRoomSession(options: P2PRoomOptions): P2PTransport {
         peerLeaveListeners.clear();
         messageListeners.clear();
       }
-      const result = room.leave();
-      if (result && typeof (result as Promise<void>).then === 'function') {
-        return result as Promise<void>;
-      }
-      return undefined;
+      return leaveRoom(); // CHANGED
     },
   };
 }
