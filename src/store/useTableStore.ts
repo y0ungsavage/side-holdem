@@ -2040,6 +2040,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
             get().dismissNotice(idToDismiss);
           }
         };
+        runtime.unsubscribers.push(dismissSlowNotice);
 
         if (joinSlowNoticeMs > 0 && joinSlowNoticeMs < joinTimeoutMs) {
           const slowTimerId = setTimeout(() => {

@@ -770,4 +770,57 @@ describe('P2P reliability, retries, timeout teardown, and deduplication', () => 
       useTableStore.getState().notices.filter((n) => n.message === t('table.hostOffline'))
     ).toHaveLength(1);
   });
+
+  it('dismisses an active 15s slow-connection notice on 30s join timeout, manual leave, and retry', () => {
+    // 1. 15s slow notice + 30s join timeout -> no stale slow-connection notice remains in lobby
+    const timeoutHarness = createHarness();
+    useTableStore.getState().joinGuestRoom('T3M0'.replace('0', '2'), {
+      roomFactory: timeoutHarness.factory,
+    });
+    vi.advanceTimersByTime(GUEST_JOIN_SLOW_NOTICE_MS);
+    expect(
+      useTableStore.getState().notices.filter((n) => n.message === t('notice.joinSlowConnecting'))
+    ).toHaveLength(1);
+
+    vi.advanceTimersByTime(GUEST_JOIN_TIMEOUT_MS - GUEST_JOIN_SLOW_NOTICE_MS);
+    expect(useTableStore.getState().mode).toBe('lobby');
+    expect(useTableStore.getState().connectionError?.code).toBe('join_timeout');
+    expect(
+      useTableStore.getState().notices.filter((n) => n.message === t('notice.joinSlowConnecting'))
+    ).toHaveLength(0);
+
+    // 2. Manual leave after 15s slow notice -> no stale slow-connection notice remains
+    const leaveHarness = createHarness();
+    useTableStore.getState().joinGuestRoom('L5V6', {
+      roomFactory: leaveHarness.factory,
+    });
+    vi.advanceTimersByTime(GUEST_JOIN_SLOW_NOTICE_MS);
+    expect(
+      useTableStore.getState().notices.filter((n) => n.message === t('notice.joinSlowConnecting'))
+    ).toHaveLength(1);
+
+    useTableStore.getState().leaveTable();
+    expect(useTableStore.getState().mode).toBe('lobby');
+    expect(
+      useTableStore.getState().notices.filter((n) => n.message === t('notice.joinSlowConnecting'))
+    ).toHaveLength(0);
+
+    // 3. Retry after 15s slow notice -> previous slow notice is cleared immediately
+    const retryHarness1 = createHarness();
+    const retryHarness2 = createHarness();
+    useTableStore.getState().joinGuestRoom('R8T9', {
+      roomFactory: retryHarness1.factory,
+    });
+    vi.advanceTimersByTime(GUEST_JOIN_SLOW_NOTICE_MS);
+    expect(
+      useTableStore.getState().notices.filter((n) => n.message === t('notice.joinSlowConnecting'))
+    ).toHaveLength(1);
+
+    useTableStore.getState().joinGuestRoom('R8T9', {
+      roomFactory: retryHarness2.factory,
+    });
+    expect(
+      useTableStore.getState().notices.filter((n) => n.message === t('notice.joinSlowConnecting'))
+    ).toHaveLength(0);
+  });
 });
