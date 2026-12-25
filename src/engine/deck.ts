@@ -53,10 +53,20 @@ export function createDeck(variant: GameVariant = 'standard'): Card[] {
   return deck;
 }
 
-export function shuffleDeck(deck: readonly Card[], rng: Rng = Math.random): Card[] {
+// CHANGED: Reject the incomplete range so each remaining card is equally likely.
+function randomIndex(size: number): number {
+  const limit = 2 ** 32 - (2 ** 32 % size);
+  const sample = new Uint32Array(1);
+  do {
+    crypto.getRandomValues(sample);
+  } while (sample[0] >= limit);
+  return sample[0] % size;
+}
+
+export function shuffleDeck(deck: readonly Card[], rng?: Rng): Card[] { // CHANGED
   const copy = deck.map((c) => ({ ...c }));
   for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
+    const j = rng ? Math.floor(rng() * (i + 1)) : randomIndex(i + 1); // CHANGED
     const tmp = copy[i];
     copy[i] = copy[j];
     copy[j] = tmp;

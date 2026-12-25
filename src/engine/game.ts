@@ -878,7 +878,7 @@ function advanceStreetOrShowdown(state: GameState): void {
  * Starts a new hand, rotates dealer button, posts blinds, deals hole cards,
  * and sets the first preflop actor (or runs out to showdown if blinds leave <=1 active stack).
  */
-export function startHand(state: GameState, rng: Rng = Math.random): GameState {
+export function startHand(state: GameState, rng?: Rng): GameState { // CHANGED: Default entropy belongs to shuffleDeck.
   if (state.tournamentWinnerId !== null) {
     throw new Error('Tournament has already concluded');
   }
