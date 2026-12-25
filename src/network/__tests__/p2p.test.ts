@@ -48,6 +48,32 @@ function createMockRoomHarness() {
 }
 
 describe('p2p networking', () => {
+  // CHANGED: Trystero installs the same leave function as a browser listener.
+  it('detaches the room unload callback exactly once on explicit leave', async () => {
+    const remove = vi.fn();
+    vi.stubGlobal('removeEventListener', remove);
+    try {
+      const h = createMockRoomHarness();
+      const session = createP2PRoomSession({ roomCode: 'D3D9', roomFactory: h.factory });
+      await session.leave();
+      await session.leave();
+      expect(remove).toHaveBeenCalledExactlyOnceWith('beforeunload', h.leaveMock);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // CHANGED: A failed action registration must not strand a joined room.
+  it('leaves the underlying room if setup fails after joining', () => {
+    const h = createMockRoomHarness();
+    const factory: TrysteroRoomFactory = (cfg, id) => ({
+      ...h.factory(cfg, id),
+      makeAction: () => { throw new Error('registration failed'); },
+    });
+    expect(() => createP2PRoomSession({ roomCode: 'D3D9', roomFactory: factory })).toThrow('registration failed');
+    expect(h.leaveMock).toHaveBeenCalledTimes(1);
+  });
+
   it('generates 4-char uppercase codes excluding 0, O, 1, I', () => {
     for (let i = 0; i < 50; i++) {
       const code = generateRoomCode();
