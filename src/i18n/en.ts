@@ -85,7 +85,7 @@ export const en: Record<TranslationKey, string> = {
   'lobby.modeLabel': 'Format',
   'lobby.modeTournament': 'Tournament',
   'lobby.modeTournamentSub': 'Blinds up /10h · KO',
-  'lobby.modeCash': 'Cash Game',
+  'lobby.modeCash': 'Ring Game',
   'lobby.modeCashSub': 'Free play · Rebuys',
   'lobby.seatsLabel': 'Seats ({range})',
   'lobby.seatsRangeStandard': '5-9P',
