@@ -57,6 +57,7 @@ export const zh = {
   'settings.languageHint': '切换后立即生效并自动保存',
   'settings.langZh': '简体中文',
   'settings.langEn': 'English',
+  'settings.version': '版本',
 
   // Lobby & Setup
   'lobby.subtitle': '随时开一局',

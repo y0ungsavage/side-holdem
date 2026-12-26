@@ -59,6 +59,7 @@ export const en: Record<TranslationKey, string> = {
   'settings.languageHint': 'Changes apply immediately and save automatically',
   'settings.langZh': '简体中文',
   'settings.langEn': 'English',
+  'settings.version': 'Version',
 
   // Lobby & Setup
   'lobby.subtitle': 'Deal in. Anytime.',

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
-import { Globe, X } from 'lucide-react';
+import { Globe, Info, X } from 'lucide-react';
 import { SUPPORTED_LOCALES, useLocale } from '../i18n';
+import { getAppVersion } from '../lib/appVersion';
 
 export interface SettingsModalProps {
   onClose: () => void;
@@ -14,6 +15,7 @@ export interface SettingsModalProps {
  */
 export function SettingsModal({ onClose }: SettingsModalProps) {
   const { locale, setLocale, t } = useLocale();
+  const appVersion = getAppVersion();
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -102,6 +104,27 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
             <p className="mt-2.5 text-[11px] leading-snug text-slate-400">
               {t('settings.languageHint')}
             </p>
+          </section>
+
+          {/* Version Row */}
+          <section
+            data-testid="settings-version-row"
+            className="flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5"
+          >
+            <div className="flex items-center gap-2">
+              <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-white/[0.06] text-slate-300">
+                <Info className="h-3.5 w-3.5" aria-hidden="true" />
+              </div>
+              <span className="text-xs font-semibold text-white">
+                {t('settings.version')}
+              </span>
+            </div>
+            <span
+              data-testid="settings-version-value"
+              className="rounded-lg border border-white/10 bg-white/[0.05] px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-slate-300"
+            >
+              v{appVersion}
+            </span>
           </section>
         </div>
       </div>
