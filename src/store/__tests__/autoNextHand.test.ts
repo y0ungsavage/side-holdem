@@ -132,11 +132,11 @@ describe('Manual next-hand & 3x AI animation sync', () => {
     vi.advanceTimersByTime(1500);
     expect(useTableStore.getState().gameState?.lastAction).toBeNull();
 
-    // Under prefers-reduced-motion, lock is 0ms
+    // Under prefers-reduced-motion, lock is 0ms (2100ms clears the 2000ms max tiered AI delay while remaining below the 2340ms dealing lock)
     useTableStore.getState().leaveTable();
     vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
     useTableStore.getState().startSoloGame();
-    vi.advanceTimersByTime(1500);
+    vi.advanceTimersByTime(2100);
     expect(useTableStore.getState().gameState?.lastAction).not.toBeNull();
   });
 });
