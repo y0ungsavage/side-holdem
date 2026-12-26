@@ -3,6 +3,7 @@ import { Check, Copy, X } from 'lucide-react';
 import { useLocale } from '../i18n';
 import {
   formatLedgerSummary,
+  sortLedgerEntries,
   useTableStore,
   type HandLogEntry,
 } from '../store/useTableStore';
@@ -21,6 +22,13 @@ const LOG_DOT_COLORS: Record<HandLogEntry['kind'], string> = {
   system: 'bg-emerald-400',
 };
 
+function getLedgerRankBadgeClass(rank: number): string {
+  if (rank === 1) return 'border-amber-400/40 bg-amber-400/15 text-amber-300';
+  if (rank === 2) return 'border-slate-300/35 bg-slate-300/15 text-slate-200';
+  if (rank === 3) return 'border-orange-400/35 bg-orange-500/15 text-orange-300';
+  return 'border-transparent text-slate-500';
+}
+
 export function LogLedgerDrawer({ onClose }: LogLedgerDrawerProps) {
   const { t } = useLocale();
   const handLog = useTableStore((s) => s.handLog);
@@ -30,6 +38,7 @@ export function LogLedgerDrawer({ onClose }: LogLedgerDrawerProps) {
   const [copied, setCopied] = useState(false);
 
   const reversedLog = [...handLog].reverse();
+  const rankedLedger = sortLedgerEntries(ledger);
 
   const handleCopySummary = async () => {
     const summary = formatLedgerSummary(ledger);
@@ -126,15 +135,17 @@ export function LogLedgerDrawer({ onClose }: LogLedgerDrawerProps) {
               <table className="w-full table-fixed border-collapse text-left text-[10px]">
                 <thead>
                   <tr className="border-b border-white/10 text-slate-400">
-                    <th className="w-[28%] py-1.5 pr-1 font-medium">{t('drawer.colPlayer')}</th>
-                    <th className="w-[18%] py-1.5 text-right font-medium">{t('drawer.colInitial')}</th>
-                    <th className="w-[16%] py-1.5 text-right font-medium">{t('drawer.colRebuy')}</th>
-                    <th className="w-[18%] py-1.5 text-right font-medium">{t('drawer.colCurrent')}</th>
-                    <th className="w-[20%] py-1.5 pl-1 text-right font-medium">{t('drawer.colNet')}</th>
+                    <th className="w-[10%] py-1.5 pr-1 text-center font-medium">{t('drawer.colRank')}</th>
+                    <th className="w-[26%] py-1.5 pr-1 font-medium">{t('drawer.colPlayer')}</th>
+                    <th className="w-[16%] py-1.5 text-right font-medium">{t('drawer.colInitial')}</th>
+                    <th className="w-[14%] py-1.5 text-right font-medium">{t('drawer.colRebuy')}</th>
+                    <th className="w-[16%] py-1.5 text-right font-medium">{t('drawer.colCurrent')}</th>
+                    <th className="w-[18%] py-1.5 pl-1 text-right font-medium">{t('drawer.colNet')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5 font-mono tabular-nums">
-                  {ledger.map((row) => {
+                  {rankedLedger.map((row, idx) => {
+                    const rank = idx + 1;
                     const netClass =
                       row.netPoints > 0
                         ? 'text-emerald-400'
@@ -144,8 +155,25 @@ export function LogLedgerDrawer({ onClose }: LogLedgerDrawerProps) {
                     const netLabel =
                       row.netPoints > 0 ? `+${row.netPoints}` : `${row.netPoints}`;
                     return (
-                      <tr key={row.playerId} className="text-slate-200">
-                        <td className="truncate py-1.5 pr-1 font-sans font-medium text-slate-100">
+                      <tr
+                        key={row.playerId}
+                        data-testid="ledger-row"
+                        data-player-id={row.playerId}
+                        data-rank={rank}
+                        className="text-slate-200"
+                      >
+                        <td className="py-1.5 pr-1 text-center">
+                          <span
+                            data-testid={`ledger-rank-${rank}`}
+                            className={`inline-flex min-w-[22px] items-center justify-center rounded-md border px-1 py-0.5 font-mono text-[9px] font-bold leading-none tabular-nums ${getLedgerRankBadgeClass(rank)}`}
+                          >
+                            #{rank}
+                          </span>
+                        </td>
+                        <td
+                          title={row.name}
+                          className="truncate py-1.5 pr-1 font-sans font-medium text-slate-100"
+                        >
                           {row.name}
                         </td>
                         <td className="py-1.5 text-right text-slate-400">

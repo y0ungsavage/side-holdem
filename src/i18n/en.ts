@@ -273,6 +273,7 @@ export const en: Record<TranslationKey, string> = {
   'stats.resetCancel': 'Cancel',
   'drawer.emptyLog': 'No hand logs yet',
   'drawer.emptyLedger': 'No ledger entries yet',
+  'drawer.colRank': '#',
   'drawer.colPlayer': 'Player',
   'drawer.colInitial': 'Start',
   'drawer.colRebuy': 'Rebuy',

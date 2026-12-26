@@ -273,23 +273,36 @@ const DEFAULT_SETTINGS: LobbySettings = {
   soundEnabled: true,
 };
 
-export function formatLedgerSummary(ledger: LedgerEntry[]): string {
+export function sortLedgerEntries(ledger: readonly LedgerEntry[]): LedgerEntry[] {
+  return [...ledger].sort((a, b) => {
+    if (b.netPoints !== a.netPoints) {
+      return b.netPoints - a.netPoints;
+    }
+    if (b.currentStack !== a.currentStack) {
+      return b.currentStack - a.currentStack;
+    }
+    return a.name.localeCompare(b.name, 'en');
+  });
+}
+
+export function formatLedgerSummary(ledger: readonly LedgerEntry[]): string {
   if (ledger.length === 0) {
     return t('ledger.emptySummary');
   }
+  const ranked = sortLedgerEntries(ledger);
   const lines = [t('ledger.summaryTitle')];
-  for (const entry of ledger) {
+  ranked.forEach((entry, index) => {
     const netLabel = entry.netPoints > 0 ? `+${entry.netPoints}` : `${entry.netPoints}`;
     lines.push(
-      t('ledger.summaryRow', {
+      `${index + 1}. ${t('ledger.summaryRow', {
         name: entry.name,
         initial: entry.initialStack,
         rebuy: entry.totalRebuys,
         current: entry.currentStack,
         net: netLabel,
-      })
+      })}`
     );
-  }
+  });
   return lines.join('\n');
 }
 

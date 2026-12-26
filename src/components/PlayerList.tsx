@@ -172,25 +172,67 @@ function WinnerBadge({
   );
 }
 
+type EmoteVerticalPlacement = 'above' | 'above-bet' | 'below';
+type EmoteHorizontalAlign = 'center' | 'left' | 'right';
+
+function isEmoteActive(emote: ActiveEmote | undefined, now = Date.now()): emote is ActiveEmote {
+  return Boolean(emote && emote.expiresAt > now && EMOTE_META_MAP[emote.emoteId]);
+}
+
+function getEmotePositionClass(
+  vertical: EmoteVerticalPlacement,
+  align: EmoteHorizontalAlign
+): string {
+  const verticalClass =
+    vertical === 'below'
+      ? 'top-full mt-1.5'
+      : vertical === 'above-bet'
+        ? 'bottom-full mb-8'
+        : 'bottom-full mb-2';
+  const horizontalClass =
+    align === 'left'
+      ? 'left-0'
+      : align === 'right'
+        ? 'right-0'
+        : 'left-1/2 -translate-x-1/2';
+  return `${verticalClass} ${horizontalClass}`;
+}
+
 function EmoteBubble({
   playerId,
   emote,
   locale,
+  vertical = 'above',
+  align = 'center',
+  seatRole,
 }: {
   playerId: string;
   emote: ActiveEmote | undefined;
   locale: Locale;
+  vertical?: EmoteVerticalPlacement;
+  align?: EmoteHorizontalAlign;
+  seatRole: 'hero' | 'opponent';
 }) {
-  if (!emote || emote.expiresAt <= Date.now()) return null;
+  if (!isEmoteActive(emote)) return null;
   const meta = EMOTE_META_MAP[emote.emoteId];
-  if (!meta) return null;
+  const positionClass = getEmotePositionClass(vertical, align);
+  const animClass = vertical === 'below' ? 'animate-emote-pop-float-down' : 'animate-emote-pop-float';
   return (
     <div
       key={`${playerId}-${emote.expiresAt}`}
-      className="pointer-events-none absolute -top-7 left-1/2 z-40 animate-emote-pop-float whitespace-nowrap rounded-full border border-white/20 bg-slate-950/85 px-2 py-0.5 text-[10px] font-semibold text-white shadow-lg backdrop-blur-md"
+      data-testid="emote-bubble"
+      data-player-id={playerId}
+      data-seat-role={seatRole}
+      data-placement={vertical}
+      data-align={align}
+      className={`pointer-events-none absolute z-40 ${positionClass}`}
     >
-      <span className="mr-0.5">{meta.emoji}</span>
-      <span>{getEmoteLabel(meta.id, locale)}</span>
+      <div
+        className={`${animClass} whitespace-nowrap rounded-full border border-white/20 bg-slate-950/90 px-2 py-0.5 text-[10px] font-semibold text-white shadow-lg backdrop-blur-md`}
+      >
+        <span className="mr-0.5">{meta.emoji}</span>
+        <span>{getEmoteLabel(meta.id, locale)}</span>
+      </div>
     </div>
   );
 }
@@ -761,14 +803,18 @@ export function PlayerList() {
           const showHoleCards = player.holeCards !== null;
           const showCardBacks = !showHoleCards && player.holeCardCount > 0;
 
+          const opponentEmote = activeEmotes[player.id];
+          const opponentHasActiveEmote = isEmoteActive(opponentEmote);
+          const opponentEmoteVertical: EmoteVerticalPlacement = pos.top <= 20 ? 'below' : 'above';
+          const opponentEmoteAlign: EmoteHorizontalAlign =
+            pos.left <= 20 ? 'left' : pos.left >= 80 ? 'right' : 'center';
+
           return (
             <div
               key={player.id}
               style={{ left: `${pos.left}%`, top: `${pos.top}%` }}
-              className="absolute z-20 -translate-x-1/2 -translate-y-1/2"
+              className={`absolute ${opponentHasActiveEmote ? 'z-40' : 'z-20'} -translate-x-1/2 -translate-y-1/2`}
             >
-              <EmoteBubble playerId={player.id} emote={activeEmotes[player.id]} locale={locale} />
-
               {/* Opponent Seat Pill */}
               <div
                 ref={registerSeatRef(player.id)}
@@ -979,15 +1025,29 @@ export function PlayerList() {
                   </div>
                 </div>
               )}
+
+              <EmoteBubble
+                playerId={player.id}
+                emote={opponentEmote}
+                locale={locale}
+                vertical={opponentEmoteVertical}
+                align={opponentEmoteAlign}
+                seatRole="opponent"
+              />
             </div>
           );
         })}
 
         {/* Hero Seat at 6 o'clock Rail Edge */}
-        {hero && (
-          <div className="absolute bottom-1 left-1/2 z-20 -translate-x-1/2">
-            <EmoteBubble playerId={hero.id} emote={activeEmotes[hero.id]} locale={locale} />
-
+        {hero && (() => {
+          const heroEmote = activeEmotes[hero.id];
+          const heroHasActiveEmote = isEmoteActive(heroEmote);
+          const heroEmoteVertical: EmoteVerticalPlacement =
+            hero.currentBet > 0 ? 'above-bet' : 'above';
+          return (
+          <div
+            className={`absolute bottom-1 left-1/2 ${heroHasActiveEmote ? 'z-40' : 'z-20'} -translate-x-1/2`}
+          >
             {/* Hero's In-Table Bet Chip pushed onto lower felt */}
             {hero.currentBet > 0 && (
               <div className="pointer-events-none absolute -top-6 left-1/2 z-30 -translate-x-1/2">
@@ -1098,17 +1158,27 @@ export function PlayerList() {
                   {heroStatus.label}
                 </span>
               ) : heroShowCheckBadge ? (
-                <span
-                  data-testid="seat-check-badge"
-                  data-player-id={hero.id}
-                  className="rounded border border-sky-400/40 bg-sky-500/15 px-1 text-[9px] font-semibold text-sky-200"
-                >
-                  {t('action.check')}
-                </span>
-              ) : null}
+                  <span
+                    data-testid="seat-check-badge"
+                    data-player-id={hero.id}
+                    className="rounded border border-sky-400/40 bg-sky-500/15 px-1 text-[9px] font-semibold text-sky-200"
+                  >
+                    {t('action.check')}
+                  </span>
+                ) : null}
             </div>
+
+            <EmoteBubble
+              playerId={hero.id}
+              emote={heroEmote}
+              locale={locale}
+              vertical={heroEmoteVertical}
+              align="center"
+              seatRole="hero"
+            />
           </div>
-        )}
+          );
+        })()}
 
         {/* Non-blocking 1.4-second All-in Table VFX */}
         {activeAllInVfx && allInActor && (

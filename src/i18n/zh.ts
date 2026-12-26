@@ -271,6 +271,7 @@ export const zh = {
   'stats.resetCancel': '取消',
   'drawer.emptyLog': '暂无牌局日志',
   'drawer.emptyLedger': '暂无积分账本记录',
+  'drawer.colRank': '#',
   'drawer.colPlayer': '玩家',
   'drawer.colInitial': '起始',
   'drawer.colRebuy': '补码',
