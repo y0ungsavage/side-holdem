@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Eye, Home, Play, RotateCcw } from 'lucide-react';
 import type { SanitizedGameState } from '../engine';
 import { useLocale } from '../i18n';
@@ -30,7 +31,46 @@ export function canShowCardsForPlayer(params: {
   );
 }
 
-export function ActionBar() {
+const EMOTE_POPOVER_WIDTH_PX = 228;
+const EMOTE_POPOVER_GAP_PX = 8;
+const EMOTE_POPOVER_VIEWPORT_MARGIN_PX = 8;
+
+export interface EmotePopoverPosition {
+  left: number;
+  bottom: number;
+}
+
+export function computeEmotePopoverPosition(
+  triggerRect: Pick<DOMRect, 'right' | 'top'>,
+  viewportWidth: number,
+  viewportHeight: number,
+  popoverWidth: number = EMOTE_POPOVER_WIDTH_PX
+): EmotePopoverPosition {
+  const maxLeft = Math.max(
+    EMOTE_POPOVER_VIEWPORT_MARGIN_PX,
+    viewportWidth - popoverWidth - EMOTE_POPOVER_VIEWPORT_MARGIN_PX
+  );
+  const left = Math.round(
+    Math.max(
+      EMOTE_POPOVER_VIEWPORT_MARGIN_PX,
+      Math.min(maxLeft, triggerRect.right - popoverWidth)
+    )
+  );
+  const bottom = Math.round(
+    Math.max(
+      EMOTE_POPOVER_VIEWPORT_MARGIN_PX,
+      viewportHeight - triggerRect.top + EMOTE_POPOVER_GAP_PX
+    )
+  );
+  return { left, bottom };
+}
+
+export interface ActionBarProps {
+  /** Optional override for deterministic testing */
+  initialEmoteOpen?: boolean;
+}
+
+export function ActionBar({ initialEmoteOpen = false }: ActionBarProps) {
   const { locale, t } = useLocale();
   const mode = useTableStore((s) => s.mode);
   const gameState = useTableStore((s) => s.gameState);
@@ -60,7 +100,18 @@ export function ActionBar() {
 
   const [betTarget, setBetTarget] = useState<number>(minSlider);
   const [allInHovered, setAllInHovered] = useState(false);
-  const [emoteOpen, setEmoteOpen] = useState(false);
+  const [emoteOpen, setEmoteOpen] = useState(initialEmoteOpen);
+  const [emotePopoverPos, setEmotePopoverPos] = useState<EmotePopoverPosition | null>(null);
+  const emoteTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const emotePopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const updateEmotePopoverPos = useCallback(() => {
+    if (typeof window === 'undefined' || !emoteTriggerRef.current) return;
+    const rect = emoteTriggerRef.current.getBoundingClientRect();
+    setEmotePopoverPos(
+      computeEmotePopoverPosition(rect, window.innerWidth, window.innerHeight)
+    );
+  }, []);
 
   const isHeroTurnDeadline = Boolean(
     gameState &&
@@ -77,10 +128,39 @@ export function ActionBar() {
   }, [minSlider, gameState?.handNumber, gameState?.phase, gameState?.activePlayerId]);
 
   useEffect(() => {
-    if (mode === 'solo') {
+    if (mode === 'solo' || hostOffline) {
       setEmoteOpen(false);
     }
-  }, [mode]);
+  }, [mode, hostOffline]);
+
+  useEffect(() => {
+    if (!emoteOpen || typeof window === 'undefined') return;
+    updateEmotePopoverPos();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setEmoteOpen(false);
+      }
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (emoteTriggerRef.current?.contains(target)) return;
+      if (emotePopoverRef.current?.contains(target)) return;
+      setEmoteOpen(false);
+    };
+
+    window.addEventListener('resize', updateEmotePopoverPos);
+    window.addEventListener('scroll', updateEmotePopoverPos, true);
+    window.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => {
+      window.removeEventListener('resize', updateEmotePopoverPos);
+      window.removeEventListener('scroll', updateEmotePopoverPos, true);
+      window.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('pointerdown', handlePointerDown);
+    };
+  }, [emoteOpen, updateEmotePopoverPos]);
 
   if (!gameState) {
     return hostOffline ? (
@@ -218,8 +298,52 @@ export function ActionBar() {
     isBoard2WinnerRevealed,
   });
 
+  const showEmoteControl = mode !== 'solo' && !hostOffline;
+
+  const emotePopoverNode =
+    showEmoteControl && emoteOpen ? (
+      <div
+        ref={emotePopoverRef}
+        role="dialog"
+        aria-label={t('action.emoteDialogAria')}
+        data-testid="emote-picker-popover"
+        style={
+          emotePopoverPos
+            ? { left: `${emotePopoverPos.left}px`, bottom: `${emotePopoverPos.bottom}px` }
+            : undefined
+        }
+        className={`${
+          typeof document !== 'undefined'
+            ? 'fixed'
+            : 'absolute bottom-9 right-0'
+        } z-[70] grid w-[228px] grid-cols-3 gap-1 rounded-2xl border border-white/15 bg-slate-950/95 p-1.5 shadow-2xl backdrop-blur-md`}
+      >
+        {EMOTE_LIST.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => {
+              sendEmote(item.id);
+              setEmoteOpen(false);
+            }}
+            className="flex flex-col items-center justify-center gap-0.5 rounded-xl border border-white/10 bg-white/[0.04] px-1 py-1.5 text-[10px] font-medium text-slate-100 transition hover:border-amber-400/40 hover:bg-white/10 active:scale-95"
+          >
+            <span className="text-sm leading-none">{item.emoji}</span>
+            <span className="truncate text-[9px] text-slate-300">
+              {getEmoteLabel(item.id, locale)}
+            </span>
+          </button>
+        ))}
+      </div>
+    ) : null;
+
   return (
-    <footer className="relative shrink-0 border-t border-emerald-900/40 bg-slate-950/95 backdrop-blur-md">
+    <footer
+      data-testid="action-bar"
+      className={`relative shrink-0 border-t border-emerald-900/40 bg-slate-950/95 backdrop-blur-md ${
+        emoteOpen ? 'z-[70]' : 'z-30'
+      }`}
+    >
       {/* Hero P2P Countdown Bar */}
       {countdown && (
         <div className="h-1 w-full overflow-hidden bg-slate-800/80">
@@ -317,11 +441,28 @@ export function ActionBar() {
           <div className="flex shrink-0 flex-col items-end gap-1.5">
             <div className="flex items-center gap-1">
               {/* Quick Emote Picker Trigger & Popover (P2P multiplayer only) */}
-              {mode !== 'solo' && !hostOffline && (
+              {showEmoteControl && (
                 <div className="relative">
                   <button
+                    ref={emoteTriggerRef}
                     type="button"
-                    onClick={() => setEmoteOpen((v) => !v)}
+                    data-testid="emote-picker-trigger"
+                    onClick={() => {
+                      setEmoteOpen((prev) => {
+                        const next = !prev;
+                        if (next && typeof window !== 'undefined' && emoteTriggerRef.current) {
+                          const rect = emoteTriggerRef.current.getBoundingClientRect();
+                          setEmotePopoverPos(
+                            computeEmotePopoverPosition(
+                              rect,
+                              window.innerWidth,
+                              window.innerHeight
+                            )
+                          );
+                        }
+                        return next;
+                      });
+                    }}
                     aria-expanded={emoteOpen}
                     aria-label={t('action.emoteAria')}
                     title={t('action.emoteTitle')}
@@ -334,30 +475,10 @@ export function ActionBar() {
                     <span aria-hidden="true">😊</span>
                   </button>
 
-                  {emoteOpen && (
-                    <div
-                      role="dialog"
-                      aria-label={t('action.emoteDialogAria')}
-                      className="absolute bottom-9 right-0 z-50 grid w-[228px] grid-cols-3 gap-1 rounded-2xl border border-white/15 bg-slate-950/90 p-1.5 shadow-2xl backdrop-blur-md"
-                    >
-                      {EMOTE_LIST.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => {
-                            sendEmote(item.id);
-                            setEmoteOpen(false);
-                          }}
-                          className="flex flex-col items-center justify-center gap-0.5 rounded-xl border border-white/10 bg-white/[0.04] px-1 py-1.5 text-[10px] font-medium text-slate-100 transition hover:border-amber-400/40 hover:bg-white/10 active:scale-95"
-                        >
-                          <span className="text-sm leading-none">{item.emoji}</span>
-                          <span className="truncate text-[9px] text-slate-300">
-                            {getEmoteLabel(item.id, locale)}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  {emotePopoverNode &&
+                    (typeof document !== 'undefined'
+                      ? createPortal(emotePopoverNode, document.body)
+                      : emotePopoverNode)}
                 </div>
               )}
 

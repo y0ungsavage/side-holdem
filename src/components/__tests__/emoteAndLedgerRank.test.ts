@@ -10,6 +10,7 @@ import {
   type ActiveEmote,
   type LedgerEntry,
 } from '../../store/useTableStore';
+import { ActionBar, computeEmotePopoverPosition } from '../ActionBar';
 import { PlayerList } from '../PlayerList';
 import { StatsRecordsSheet } from '../StatsRecordsSheet';
 import * as choreography from '../useTableChoreography';
@@ -233,6 +234,65 @@ describe('P2P Emote Bubble placement & z-index', () => {
 
     expect(html).not.toContain('data-testid="emote-bubble"');
     expect(html).toContain('absolute bottom-1 left-1/2 z-20 -translate-x-1/2');
+  });
+
+  it('renders ActionBar Emote Picker Popover above Hero seat pill stacking layer with viewport clamping', () => {
+    const initialStore = tableStore.useTableStore.getState();
+    const players = [
+      makePlayer({ id: 'p0', name: 'Hero', seatIndex: 0 }),
+      makePlayer({ id: 'p1', name: 'Alice', seatIndex: 1 }),
+    ];
+    const hooks = [
+      vi.spyOn(choreography, 'useTableChoreography').mockReturnValue(makeChoreography()),
+      vi.spyOn(tableStore, 'useTableStore').mockImplementation((select) =>
+        select({
+          ...initialStore,
+          mode: 'host',
+          localPlayerId: 'p0',
+          hostOffline: false,
+          gameState: makeState(players),
+          activeEmotes: {},
+        })
+      ),
+    ];
+
+    try {
+      const closedActionBarHtml = renderToStaticMarkup(React.createElement(ActionBar));
+      expect(closedActionBarHtml).toContain('data-testid="action-bar"');
+      expect(closedActionBarHtml).toContain('z-30');
+      expect(closedActionBarHtml).not.toContain('data-testid="emote-picker-popover"');
+
+      const openActionBarHtml = renderToStaticMarkup(
+        React.createElement(ActionBar, { initialEmoteOpen: true })
+      );
+      const playerListHtml = renderToStaticMarkup(React.createElement(PlayerList));
+
+      // Hero seat wrapper in PlayerList uses z-20 (or z-40 when emote active)
+      expect(playerListHtml).toContain('absolute bottom-1 left-1/2 z-20 -translate-x-1/2');
+      // ActionBar lifts its stacking context and Emote Picker Popover to z-[70], strictly above Hero pill
+      expect(openActionBarHtml).toContain('data-testid="action-bar"');
+      expect(openActionBarHtml).toContain('z-[70]');
+      expect(openActionBarHtml).toContain('data-testid="emote-picker-popover"');
+      expect(openActionBarHtml).toContain('role="dialog"');
+    } finally {
+      hooks.forEach((h) => h.mockRestore());
+    }
+
+    // Viewport clamping helper keeps 228px popover inside 360px sidepanel
+    expect(computeEmotePopoverPosition({ right: 348, top: 540 }, 360, 640)).toEqual({
+      left: 120,
+      bottom: 108,
+    });
+    // Left-edge clamp when trigger is near left edge
+    expect(computeEmotePopoverPosition({ right: 100, top: 540 }, 360, 640)).toEqual({
+      left: 8,
+      bottom: 108,
+    });
+    // Right-edge clamp when trigger is beyond viewport right
+    expect(computeEmotePopoverPosition({ right: 390, top: 540 }, 360, 640)).toEqual({
+      left: 124,
+      bottom: 108,
+    });
   });
 });
 
