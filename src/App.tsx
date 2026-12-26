@@ -58,9 +58,10 @@ export function App() {
     void initCareerStats();
     void hydrateSession();
     return () => {
-      if (useTableStore.getState().mode === 'solo') {
+      const currentMode = useTableStore.getState().mode;
+      if (currentMode === 'solo') {
         suspendSession();
-      } else {
+      } else if (currentMode === 'host' || currentMode === 'guest') {
         leaveTable();
       }
     };

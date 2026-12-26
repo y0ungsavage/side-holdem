@@ -78,6 +78,7 @@ describe('v0.7.0 Feature 1: In-game Pop-out / Dock-back & Solo Persistence', () 
       addNotice: vi.fn(),
       flushSoloSession: vi.fn(),
       suspendSession: vi.fn(),
+      resumeSoloSession: vi.fn(),
       leaveTable: vi.fn(),
     };
 
@@ -152,6 +153,109 @@ describe('v0.7.0 Feature 1: In-game Pop-out / Dock-back & Solo Persistence', () 
     useTableStore.getState().leaveTable();
     await Promise.resolve();
     expect(memoryStore.has(ACTIVE_TABLE_STORAGE_KEY)).toBe(false);
+  });
+
+  it('does not wipe ACTIVE_TABLE_STORAGE_KEY when App unmounts while mode is lobby', async () => {
+    useTableStore.getState().startSoloGame({ botDelayMs: 5000 });
+    await useTableStore.getState().flushSoloSession();
+    expect(memoryStore.has(ACTIVE_TABLE_STORAGE_KEY)).toBe(true);
+
+    // Simulate pre-hydration / StrictMode double-mount while mode is still 'lobby'
+    useTableStore.setState({ mode: 'lobby', gameState: null });
+    const leaveSpy = vi.spyOn(useTableStore.getState(), 'leaveTable');
+
+    // Mirror App.tsx unmount cleanup logic
+    const currentMode = useTableStore.getState().mode;
+    if (currentMode === 'solo') {
+      useTableStore.getState().suspendSession();
+    } else if (currentMode === 'host' || currentMode === 'guest') {
+      useTableStore.getState().leaveTable();
+    }
+
+    expect(leaveSpy).not.toHaveBeenCalled();
+    expect(memoryStore.has(ACTIVE_TABLE_STORAGE_KEY)).toBe(true);
+  });
+
+  it('resumes Solo bot turns via resumeSoloSession after suspendSession (failed pop-out/dock-back)', () => {
+    vi.useFakeTimers();
+    try {
+      useTableStore.getState().startSoloGame({ botDelayMs: 25 });
+      // Advance until a bot is active (if hero is active first, fold or call so a bot becomes active)
+      if (useTableStore.getState().gameState?.activePlayerId === useTableStore.getState().localPlayerId) {
+        useTableStore.getState().performAction({ type: 'call' });
+      }
+      const beforeActive = useTableStore.getState().gameState?.activePlayerId;
+      const activePlayer = useTableStore.getState().gameState?.players.find((p) => p.id === beforeActive);
+      expect(activePlayer?.isBot).toBe(true);
+
+      // Suspend (simulates pop-out/dock-back attempt pausing timers)
+      useTableStore.getState().suspendSession();
+      vi.advanceTimersByTime(100);
+      // While suspended, bot did not act
+      expect(useTableStore.getState().gameState?.activePlayerId).toBe(beforeActive);
+
+      // Pop-out/dock-back failed -> resumeSoloSession() re-schedules bot turns
+      useTableStore.getState().resumeSoloSession();
+      vi.advanceTimersByTime(100);
+      const afterState = useTableStore.getState().gameState;
+      expect(
+        afterState?.activePlayerId !== beforeActive || afterState?.phase === 'showdown'
+      ).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hardens hydrateSession against corrupt storage and post-await mode changes', async () => {
+    // 1. Corrupt authoritativeState (missing pots/revealedPlayerIds so sanitizeStateForPlayer throws)
+    memoryStore.set(ACTIVE_TABLE_STORAGE_KEY, {
+      version: 1,
+      localPlayerId: 'hero',
+      authoritativeState: {
+        players: [{ id: 'hero', name: 'Hero', seatIndex: 0, isBot: false }],
+        deck: [],
+        communityCards: [],
+        // intentionally missing pots, revealedPlayerIds, rabbitCards, config
+      },
+      handLog: [],
+      ledger: [],
+      dealSeq: 1,
+    });
+
+    const corruptResult = await useTableStore.getState().hydrateSession();
+    expect(corruptResult).toBe(false);
+    expect(useTableStore.getState().mode).toBe('lobby');
+    expect(useTableStore.getState().gameState).toBeNull();
+
+    // 2. Post-await mode guard: if user starts a game while storage read is in flight, hydrateSession aborts
+    useTableStore.getState().startSoloGame({ botDelayMs: 5000 });
+    await useTableStore.getState().flushSoloSession();
+    const savedPayload = memoryStore.get(ACTIVE_TABLE_STORAGE_KEY);
+    useTableStore.setState({ mode: 'lobby', gameState: null });
+
+    let resolveGet!: (val: Record<string, unknown>) => void;
+    (globalThis as unknown as { chrome?: unknown }).chrome = {
+      storage: {
+        local: {
+          get: () =>
+            new Promise<Record<string, unknown>>((resolve) => {
+              resolveGet = resolve;
+            }),
+          set: async () => {},
+          remove: async () => {},
+        },
+      },
+    };
+
+    const hydratePromise = useTableStore.getState().hydrateSession();
+    // User starts a new Solo game before storage read resolves
+    useTableStore.getState().startSoloGame({ botDelayMs: 5000 });
+    const freshHandSeq = useTableStore.getState().dealSeq;
+
+    resolveGet({ [ACTIVE_TABLE_STORAGE_KEY]: savedPayload });
+    const raceResult = await hydratePromise;
+    expect(raceResult).toBe(false);
+    expect(useTableStore.getState().dealSeq).toBe(freshHandSeq);
   });
 });
 

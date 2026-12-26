@@ -570,6 +570,7 @@ export interface TableStoreState {
   hydrateSession: () => Promise<boolean>;
   flushSoloSession: () => Promise<void>;
   suspendSession: () => void;
+  resumeSoloSession: () => void;
   updateSettings: (patch: Partial<LobbySettings>) => void;
   addNotice: (level: RoomNoticeLevel, message: string) => void;
   dismissNotice: (id: string) => void;
@@ -1022,7 +1023,8 @@ export const useTableStore = create<TableStoreState>((set, get) => {
       if (
         nextState.phase === 'showdown' &&
         nextState.showdownResult &&
-        prevState?.phase !== 'showdown'
+        prevState !== null &&
+        prevState.phase !== 'showdown'
       ) {
         const statsHandKey = `${s.mode}:${s.roomCode ?? 'solo'}:${s.localPlayerId}:${nextState.handNumber}`;
         if (runtime.lastRecordedStatsHandKey !== statsHandKey) {
@@ -1986,20 +1988,36 @@ export const useTableStore = create<TableStoreState>((set, get) => {
     },
 
     hydrateSession: async () => {
-      if (get().mode !== 'lobby' && runtime.authoritativeState) {
-        return true;
+      if (get().mode !== 'lobby') {
+        return get().mode === 'solo' && Boolean(runtime.authoritativeState);
       }
       const saved = await readStored<unknown>(ACTIVE_TABLE_STORAGE_KEY);
+      if (get().mode !== 'lobby') {
+        return false;
+      }
       if (!isValidPersistedSoloSession(saved)) {
         return false;
       }
-      cleanupRuntime();
       const restoredAuth: GameState = saved.authoritativeState;
+      let sanitized: SanitizedGameState;
+      let restoredChecked: string[];
+      let restoredLedger: LedgerEntry[];
+      try {
+        sanitized = sanitizeStateForPlayer(restoredAuth, saved.localPlayerId);
+        restoredChecked = Array.isArray(saved.checkedPlayerIds)
+          ? saved.checkedPlayerIds.filter((id): id is string => typeof id === 'string')
+          : reconcileCheckedPlayerIds([], null, sanitized);
+        restoredLedger = Array.isArray(saved.ledger)
+          ? saved.ledger
+          : reconcileLedger([], sanitized);
+      } catch {
+        return false;
+      }
+      if (get().mode !== 'lobby') {
+        return false;
+      }
+      cleanupRuntime();
       runtime.authoritativeState = restoredAuth;
-      const sanitized = sanitizeStateForPlayer(restoredAuth, saved.localPlayerId);
-      const restoredChecked = Array.isArray(saved.checkedPlayerIds)
-        ? saved.checkedPlayerIds.filter((id): id is string => typeof id === 'string')
-        : reconcileCheckedPlayerIds([], null, sanitized);
       set({
         mode: 'solo',
         localPlayerId: saved.localPlayerId,
@@ -2011,9 +2029,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
         hostOffline: false,
         gameState: sanitized,
         handLog: Array.isArray(saved.handLog) ? saved.handLog.slice(-MAX_HAND_LOG_ENTRIES) : [],
-        ledger: Array.isArray(saved.ledger)
-          ? saved.ledger
-          : reconcileLedger([], sanitized),
+        ledger: restoredLedger,
         checkedPlayerIds: restoredChecked,
         sessionStats: saved.sessionStats
           ? sanitizeCareerStats(saved.sessionStats)
@@ -2040,6 +2056,12 @@ export const useTableStore = create<TableStoreState>((set, get) => {
       clearRitTimer();
       clearEmoteTimers();
       runtime.animationLockUntil = 0;
+    },
+
+    resumeSoloSession: () => {
+      if (get().mode === 'solo' && runtime.authoritativeState) {
+        scheduleBotTurnIfNeeded();
+      }
     },
 
     initSettings: async () => {

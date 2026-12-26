@@ -38,6 +38,7 @@ export function TableHeader() {
   const addNotice = useTableStore((s) => s.addNotice);
   const flushSoloSession = useTableStore((s) => s.flushSoloSession);
   const suspendSession = useTableStore((s) => s.suspendSession);
+  const resumeSoloSession = useTableStore((s) => s.resumeSoloSession);
   const leaveTable = useTableStore((s) => s.leaveTable);
   const choreography = useTableChoreography(gameState, mode, dealSeq, localPlayerId); // CHANGED
 
@@ -79,8 +80,12 @@ export function TableHeader() {
       suspendSession();
       const result = await openStandalonePopupWindow();
       if (!result.ok) {
+        resumeSoloSession();
         addNotice('warning', result.error ?? t('lobby.popOutError'));
       }
+    } catch {
+      resumeSoloSession();
+      addNotice('warning', t('lobby.popOutError'));
     } finally {
       setPopupBusy(false);
     }
@@ -95,8 +100,13 @@ export function TableHeader() {
     void dockBackToSidePanel()
       .then((result) => {
         if (!result.ok) {
+          resumeSoloSession();
           addNotice('warning', result.error ?? t('lobby.dockBackError'));
         }
+      })
+      .catch(() => {
+        resumeSoloSession();
+        addNotice('warning', t('lobby.dockBackError'));
       })
       .finally(() => {
         setPopupBusy(false);
