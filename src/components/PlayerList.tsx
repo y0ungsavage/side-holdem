@@ -203,6 +203,7 @@ export function PlayerList() {
   const dealSeq = useTableStore((s) => s.dealSeq);
   const localPlayerId = useTableStore((s) => s.localPlayerId);
   const mode = useTableStore((s) => s.mode);
+  const checkedPlayerIds = useTableStore((s) => s.checkedPlayerIds) ?? [];
   const hostOffline = useTableStore((s) => s.hostOffline);
   const connectionPhase = useTableStore((s) => s.connectionPhase);
   const activeEmotes = useTableStore((s) => s.activeEmotes);
@@ -453,6 +454,15 @@ export function PlayerList() {
   const heroEliminated = Boolean(hero && isSeatEliminated(hero));
   const heroNewlyEliminated = Boolean(hero && choreography.newlyEliminatedIds.has(hero.id));
   const heroStatus = hero && !heroEliminated ? getEffectiveSeatStatus(hero) : null;
+  const checkedSet = new Set(checkedPlayerIds);
+  const heroShowCheckBadge = Boolean(
+    hero &&
+      !heroIsWinner &&
+      !heroEliminated &&
+      !heroStatus &&
+      hero.status === 'active' &&
+      checkedSet.has(hero.id)
+  );
   const handActive = gameState.phase !== 'waiting' && gameState.phase !== 'showdown';
 
   const allInActor = activeAllInVfx
@@ -741,6 +751,12 @@ export function PlayerList() {
           const payout = getPlayerPayout(gameState, player.id);
           const isWinner = isSettlementRevealed && payout > 0;
           const statusBadge = isEliminated ? null : getEffectiveSeatStatus(player);
+          const showCheckBadge =
+            !isWinner &&
+            !isEliminated &&
+            !statusBadge &&
+            player.status === 'active' &&
+            checkedSet.has(player.id);
           const displayStack = getDisplayStack(player, gameState, isSettlementRevealed);
           const showHoleCards = player.holeCards !== null;
           const showCardBacks = !showHoleCards && player.holeCardCount > 0;
@@ -909,6 +925,14 @@ export function PlayerList() {
                   >
                     {statusBadge.label}
                   </div>
+                ) : showCheckBadge ? (
+                  <div
+                    data-testid="seat-check-badge"
+                    data-player-id={player.id}
+                    className="mt-0.5 truncate rounded border border-sky-400/40 bg-sky-500/15 px-1 text-center text-[8px] font-semibold text-sky-200"
+                  >
+                    {t('action.check')}
+                  </div>
                 ) : null}
 
                 {/* Active P2P Countdown Bar */}
@@ -1072,6 +1096,14 @@ export function PlayerList() {
                   className={`rounded border px-1 text-[9px] font-semibold ${heroStatus.className}`}
                 >
                   {heroStatus.label}
+                </span>
+              ) : heroShowCheckBadge ? (
+                <span
+                  data-testid="seat-check-badge"
+                  data-player-id={hero.id}
+                  className="rounded border border-sky-400/40 bg-sky-500/15 px-1 text-[9px] font-semibold text-sky-200"
+                >
+                  {t('action.check')}
                 </span>
               ) : null}
             </div>

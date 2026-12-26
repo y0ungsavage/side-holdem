@@ -1,6 +1,7 @@
 interface ChromeStorageLocalLike {
   get: (key: string) => Promise<Record<string, unknown>>;
   set: (items: Record<string, unknown>) => Promise<void>;
+  remove?: (key: string) => Promise<void>;
 }
 
 function getChromeStorageLocal(): ChromeStorageLocalLike | null {
@@ -56,5 +57,25 @@ export async function writeStored(key: string, value: unknown): Promise<void> {
     }
   } catch {
     // Ignore storage write failures
+  }
+}
+
+export async function deleteStored(key: string): Promise<void> {
+  try {
+    const chromeLocal = getChromeStorageLocal();
+    if (chromeLocal?.remove) {
+      await chromeLocal.remove(key);
+      return;
+    }
+  } catch {
+    // Fallback to localStorage below
+  }
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage delete failures
   }
 }

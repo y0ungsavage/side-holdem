@@ -42,6 +42,9 @@ export function App() {
   const dismissConnectionError = useTableStore((s) => s.dismissConnectionError);
   const soundEnabled = useTableStore((s) => s.settings.soundEnabled);
   const initSettings = useTableStore((s) => s.initSettings);
+  const initCareerStats = useTableStore((s) => s.initCareerStats);
+  const hydrateSession = useTableStore((s) => s.hydrateSession);
+  const suspendSession = useTableStore((s) => s.suspendSession);
   const dismissNotice = useTableStore((s) => s.dismissNotice);
   const leaveTable = useTableStore((s) => s.leaveTable);
 
@@ -52,10 +55,16 @@ export function App() {
   useEffect(() => {
     void hydrateLocale();
     void initSettings();
+    void initCareerStats();
+    void hydrateSession();
     return () => {
-      leaveTable();
+      if (useTableStore.getState().mode === 'solo') {
+        suspendSession();
+      } else {
+        leaveTable();
+      }
     };
-  }, [initSettings, leaveTable]);
+  }, [initSettings, initCareerStats, hydrateSession, suspendSession, leaveTable]);
 
   useEffect(() => {
     setSoundEnabled(soundEnabled);

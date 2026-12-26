@@ -1,12 +1,28 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Copy, LogOut, X } from 'lucide-react';
+import {
+  BarChart3,
+  Check,
+  Copy,
+  ExternalLink,
+  LogOut,
+  PanelRightOpen,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { isSquidAlivePlayer } from '../engine/game';
 import { useLocale } from '../i18n';
+import {
+  dockBackToSidePanel,
+  isStandalonePopupWindow,
+  openStandalonePopupWindow,
+  refreshDockTargetWindowId,
+} from '../lib/popupWindow';
 import { useTableStore } from '../store/useTableStore';
 import { HandRankings } from './HandRankings';
-import { LogLedgerDrawer } from './LogLedgerDrawer';
 import { SquidToken } from './SquidToken';
+import { StatsRecordsSheet } from './StatsRecordsSheet';
 import { getDisplayedSquidPlayers, useTableChoreography } from './useTableChoreography'; // CHANGED
 
 export function TableHeader() {
@@ -19,12 +35,30 @@ export function TableHeader() {
   const localPlayerId = useTableStore((s) => s.localPlayerId); // CHANGED
   const soundEnabled = useTableStore((s) => s.settings.soundEnabled);
   const updateSettings = useTableStore((s) => s.updateSettings);
+  const addNotice = useTableStore((s) => s.addNotice);
+  const flushSoloSession = useTableStore((s) => s.flushSoloSession);
+  const suspendSession = useTableStore((s) => s.suspendSession);
   const leaveTable = useTableStore((s) => s.leaveTable);
   const choreography = useTableChoreography(gameState, mode, dealSeq, localPlayerId); // CHANGED
 
   const [copied, setCopied] = useState(false);
   const [peekOpen, setPeekOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [popupBusy, setPopupBusy] = useState(false);
+  const isPopupWindow = isStandalonePopupWindow();
+  const isP2PMode = mode === 'host' || mode === 'guest';
+
+  useEffect(() => {
+    if (!isPopupWindow) return;
+    void refreshDockTargetWindowId();
+    const handleFocus = () => {
+      void refreshDockTargetWindowId();
+    };
+    window.addEventListener?.('focus', handleFocus);
+    return () => {
+      window.removeEventListener?.('focus', handleFocus);
+    };
+  }, [isPopupWindow]);
 
   const handleCopyCode = async () => {
     if (!roomCode) return;
@@ -35,6 +69,38 @@ export function TableHeader() {
     } catch {
       // Clipboard may be unavailable in some contexts
     }
+  };
+
+  const handlePopOut = async () => {
+    if (popupBusy || isP2PMode) return;
+    setPopupBusy(true);
+    try {
+      await flushSoloSession();
+      suspendSession();
+      const result = await openStandalonePopupWindow();
+      if (!result.ok) {
+        addNotice('warning', result.error ?? t('lobby.popOutError'));
+      }
+    } finally {
+      setPopupBusy(false);
+    }
+  };
+
+  const handleDockBack = () => {
+    if (popupBusy || isP2PMode) return;
+    setPopupBusy(true);
+    // Persist best-effort while keeping dockBackToSidePanel synchronous for MV3 click gesture.
+    void flushSoloSession();
+    suspendSession();
+    void dockBackToSidePanel()
+      .then((result) => {
+        if (!result.ok) {
+          addNotice('warning', result.error ?? t('lobby.dockBackError'));
+        }
+      })
+      .finally(() => {
+        setPopupBusy(false);
+      });
   };
 
   const variant = gameState?.config.variant ?? 'standard';
@@ -60,14 +126,18 @@ export function TableHeader() {
               onClick={() => setPeekOpen((v) => !v)}
               aria-expanded={peekOpen}
               aria-label={t('header.handRankingsAria')}
-              className={`flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition ${
+              title={t('header.handRankings')}
+              data-testid="header-hand-rankings-button"
+              className={`flex h-6 shrink-0 items-center justify-center gap-0.5 rounded-md border px-1.5 text-[10px] font-semibold transition ${
                 peekOpen
                   ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
                   : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200 hover:border-emerald-400/55 hover:bg-emerald-500/25'
               }`}
             >
               <span aria-hidden="true">♠</span>
-              <span>{t('header.handRankings')}</span>
+              <span className={isP2PMode ? 'hidden min-[390px]:inline' : undefined}>
+                {t('header.handRankings')}
+              </span>
             </button>
 
             {peekOpen && (
@@ -103,7 +173,7 @@ export function TableHeader() {
               type="button"
               onClick={handleCopyCode}
               title={t('header.copyRoomCodeTitle')}
-              className="flex shrink-0 items-center gap-0.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-sky-300 transition hover:bg-sky-500/25"
+              className="flex h-6 shrink-0 items-center gap-0.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-1.5 font-mono text-[10px] font-bold text-sky-300 transition hover:bg-sky-500/25"
             >
               <span>{roomCode}</span>
               {copied ? (
@@ -146,21 +216,48 @@ export function TableHeader() {
           ) : null}
         </div>
 
-        {/* Right: Log Drawer Toggle, Sound Mute Toggle, Exit */}
+        {/* Right: Unified Stats/Ledger/Log, Pop-out/Dock-back, Sound Mute, Exit */}
         <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             onClick={() => setDrawerOpen((v) => !v)}
             aria-expanded={drawerOpen}
-            aria-label={t('header.openLogAria')}
-            title={t('header.openLogTitle')}
-            className={`flex h-6 w-6 items-center justify-center rounded-md border text-[11px] transition ${
+            aria-label={t('header.openStatsAria')}
+            title={t('header.openStatsTitle')}
+            data-testid="header-stats-button"
+            className={`flex h-6 w-6 items-center justify-center rounded-md border transition ${
               drawerOpen
                 ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
                 : 'border-slate-700/80 bg-slate-900 text-slate-200 hover:border-slate-600'
             }`}
           >
-            <span aria-hidden="true">📜</span>
+            <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={isPopupWindow ? handleDockBack : () => void handlePopOut()}
+            disabled={isP2PMode || popupBusy}
+            aria-label={isPopupWindow ? t('header.dockBackAria') : t('header.popOutAria')}
+            title={
+              isP2PMode
+                ? t('header.popOutP2pDisabledTitle')
+                : isPopupWindow
+                  ? t('header.dockBackTitle')
+                  : t('header.popOutTitle')
+            }
+            data-testid={isPopupWindow ? 'header-dock-button' : 'header-popup-button'}
+            className={`flex h-6 w-6 items-center justify-center rounded-md border transition ${
+              isP2PMode
+                ? 'cursor-not-allowed border-slate-800 bg-slate-900/60 text-slate-400 opacity-45'
+                : 'border-slate-700/80 bg-slate-900 text-slate-200 hover:border-slate-600 hover:text-white disabled:opacity-50'
+            }`}
+          >
+            {isPopupWindow ? (
+              <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
           </button>
 
           <button
@@ -169,13 +266,18 @@ export function TableHeader() {
             aria-pressed={soundEnabled}
             aria-label={soundEnabled ? t('header.mute') : t('header.unmute')}
             title={soundEnabled ? t('header.muteTitle') : t('header.unmuteTitle')}
-            className={`flex h-6 w-6 items-center justify-center rounded-md border text-[11px] transition ${
+            data-testid="header-sound-button"
+            className={`flex h-6 w-6 items-center justify-center rounded-md border transition ${
               soundEnabled
                 ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200 hover:border-emerald-400/55'
                 : 'border-slate-700/80 bg-slate-900 text-slate-400 hover:border-slate-600'
             }`}
           >
-            <span aria-hidden="true">{soundEnabled ? '🔊' : '🔇'}</span>
+            {soundEnabled ? (
+              <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
           </button>
 
           <button
@@ -183,9 +285,10 @@ export function TableHeader() {
             onClick={leaveTable}
             aria-label={t('header.exitAria')}
             title={t('header.exitAria')}
+            data-testid="header-exit-button"
             className="flex h-6 items-center gap-0.5 rounded-md border border-slate-700/80 bg-slate-900 px-1.5 text-[10px] font-medium text-slate-300 transition hover:border-slate-600 hover:text-white"
           >
-            <LogOut className="h-3 w-3" />
+            <LogOut className="h-3 w-3" aria-hidden="true" />
             <span className="hidden min-[390px]:inline">{t('header.exit')}</span>
           </button>
         </div>
@@ -197,7 +300,10 @@ export function TableHeader() {
 
       {drawerOpen &&
         typeof document !== 'undefined' &&
-        createPortal(<LogLedgerDrawer onClose={() => setDrawerOpen(false)} />, document.body)}
+        createPortal(
+          <StatsRecordsSheet onClose={() => setDrawerOpen(false)} initialTab="stats" />,
+          document.body
+        )}
     </header>
   );
 }

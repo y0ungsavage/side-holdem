@@ -5,17 +5,18 @@ import {
   chooseBotAction,
   chooseBotRunItTwiceVote,
   createTable,
-  getBotThinkingDelayMs,
   getLegalActions,
   rabbitHunt,
   rebuyPlayer,
   revealWinningCards,
   startHand,
   submitRunItTwiceVote as engineSubmitRunItTwiceVote,
+  type ActionType,
   type GameState,
   type GameVariant,
   type LegalActions,
   type PlayerActionInput,
+  type Rng,
   type SanitizedGameState,
   type TableConfig,
   type TableMode,
@@ -37,8 +38,18 @@ import {
   type TrysteroRoomFactory,
 } from '../network';
 import { getLocale, t, type TranslationKey } from '../i18n'; // CHANGED
+import {
+  createEmptyCareerStats,
+  loadCareerStats,
+  pickBetterHandRank,
+  recordCompletedHand,
+  resetCareerStatsStorage,
+  sanitizeCareerStats,
+  saveCareerStats,
+  type CareerStats,
+} from '../lib/careerStats';
 import { getPhaseLabel } from '../lib/phaseLabels';
-import { readStored, writeStored } from '../lib/storage';
+import { deleteStored, readStored, writeStored } from '../lib/storage';
 import {
   getTransitionAnimationDurationMs,
   prefersReducedMotion,
@@ -147,9 +158,107 @@ export interface StartGameOptions {
 }
 
 const STORAGE_KEY = 'side_holdem_settings_v1';
+export const ACTIVE_TABLE_STORAGE_KEY = 'side_holdem_active_table_v1';
 export const GUEST_JOIN_SLOW_NOTICE_MS = 15_000;
 export const GUEST_JOIN_TIMEOUT_MS = 30_000;
 export const GUEST_JOIN_RETRY_INTERVAL_MS = 1_500;
+
+export const BOT_FOLD_DELAY_MS: readonly [number, number] = [1150, 1250];
+export const BOT_ACTION_DELAY_MS: readonly [number, number] = [1850, 2000];
+
+/**
+ * Tiered AI action pacing:
+ * - Pure folds: ~1200ms (1150-1250ms) so consecutive folds stay crisp yet readable.
+ * - Check / Call / Bet / Raise / All-in: 1850-2000ms so check badges and chip bets are easy to follow.
+ */
+export function getTieredBotActionDelayMs(
+  actionType: ActionType,
+  rng: Rng = Math.random
+): number {
+  const [minMs, maxMs] = actionType === 'fold' ? BOT_FOLD_DELAY_MS : BOT_ACTION_DELAY_MS;
+  const clampedRng = Math.max(0, Math.min(1, rng()));
+  return Math.round(minMs + clampedRng * (maxMs - minMs));
+}
+
+export function reconcileCheckedPlayerIds(
+  prevChecked: readonly string[],
+  prevState: SanitizedGameState | null,
+  nextState: SanitizedGameState
+): string[] {
+  if (nextState.phase === 'waiting' || nextState.phase === 'showdown') {
+    return [];
+  }
+
+  const activeIds = new Set(
+    nextState.players.filter((p) => p.status === 'active').map((p) => p.id)
+  );
+  const streetChanged =
+    !prevState ||
+    prevState.handNumber !== nextState.handNumber ||
+    prevState.phase !== nextState.phase;
+
+  const base = streetChanged
+    ? []
+    : prevChecked.filter((id) => activeIds.has(id));
+
+  const action = nextState.lastAction;
+  if (!action || action.street !== nextState.phase) {
+    return base;
+  }
+
+  const sameActionAsPrev =
+    !streetChanged &&
+    prevState !== null &&
+    prevState.lastAction !== null &&
+    prevState.lastAction.street === action.street &&
+    prevState.lastAction.playerId === action.playerId &&
+    prevState.lastAction.type === action.type &&
+    prevState.lastAction.amount === action.amount;
+
+  if (sameActionAsPrev) {
+    return base;
+  }
+
+  if (action.type === 'check') {
+    if (activeIds.has(action.playerId) && !base.includes(action.playerId)) {
+      return [...base, action.playerId];
+    }
+    return base;
+  }
+
+  return base.filter((id) => id !== action.playerId);
+}
+
+interface PersistedSoloSession {
+  version: 1;
+  localPlayerId: string;
+  authoritativeState: GameState;
+  handLog: HandLogEntry[];
+  ledger: LedgerEntry[];
+  sessionStats?: CareerStats;
+  checkedPlayerIds?: string[];
+  dealSeq: number;
+}
+
+function isValidPersistedSoloSession(raw: unknown): raw is PersistedSoloSession {
+  if (!raw || typeof raw !== 'object') return false;
+  const record = raw as Partial<PersistedSoloSession>;
+  if (record.version !== 1) return false;
+  if (typeof record.localPlayerId !== 'string' || !record.localPlayerId.trim()) return false;
+  const auth = record.authoritativeState as Partial<GameState> | undefined;
+  if (!auth || typeof auth !== 'object') return false;
+  if (
+    !Array.isArray(auth.players) ||
+    !Array.isArray(auth.deck) ||
+    !Array.isArray(auth.communityCards)
+  ) {
+    return false;
+  }
+  if (!auth.players.some((p) => p && typeof p.id === 'string' && p.id === record.localPlayerId)) {
+    return false;
+  }
+  return true;
+}
 
 const DEFAULT_SETTINGS: LobbySettings = {
   nickname: '玩家',
@@ -270,6 +379,7 @@ interface RuntimeContext {
   emoteCooldowns: Map<string, number>;
   emoteTimerIds: Map<string, ReturnType<typeof setTimeout>>;
   lastLoggedActionKey: string | null;
+  lastRecordedStatsHandKey: string | null;
   unsubscribers: Array<() => void>;
 }
 
@@ -303,6 +413,7 @@ const runtime: RuntimeContext = {
   emoteCooldowns: new Map(),
   emoteTimerIds: new Map(),
   lastLoggedActionKey: null,
+  lastRecordedStatsHandKey: null,
   unsubscribers: [],
 };
 
@@ -422,6 +533,7 @@ function cleanupRuntime(): void {
   runtime.guestRitTiming = null; // CHANGED
   runtime.emoteCooldowns.clear();
   runtime.lastLoggedActionKey = null;
+  runtime.lastRecordedStatsHandKey = null;
 }
 
 export interface TableStoreState {
@@ -441,6 +553,10 @@ export interface TableStoreState {
   notices: NoticeItem[];
   handLog: HandLogEntry[];
   ledger: LedgerEntry[];
+  checkedPlayerIds: string[];
+  sessionStats: CareerStats;
+  careerStats: CareerStats;
+  careerStatsLoaded: boolean;
   preAction: PreActionMode;
   preActionCallSnapshot: number | null;
   turnDeadlineAt: number | null;
@@ -449,6 +565,11 @@ export interface TableStoreState {
   activeEmotes: Record<string, ActiveEmote>;
 
   initSettings: () => Promise<void>;
+  initCareerStats: () => Promise<void>;
+  resetCareerStats: () => Promise<void>;
+  hydrateSession: () => Promise<boolean>;
+  flushSoloSession: () => Promise<void>;
+  suspendSession: () => void;
   updateSettings: (patch: Partial<LobbySettings>) => void;
   addNotice: (level: RoomNoticeLevel, message: string) => void;
   dismissNotice: (id: string) => void;
@@ -886,13 +1007,74 @@ export const useTableStore = create<TableStoreState>((set, get) => {
       newEntries.push(createLogEntry(nextState.handNumber, 'system', ritMsg, now));
     }
 
-    set((s) => ({
-      ledger: reconcileLedger(s.ledger, nextState),
-      handLog:
-        newEntries.length > 0
-          ? [...s.handLog, ...newEntries].slice(-MAX_HAND_LOG_ENTRIES)
-          : s.handLog,
-    }));
+    let nextCareerToPersist: CareerStats | null = null;
+    set((s) => {
+      const nextLedger = reconcileLedger(s.ledger, nextState);
+      const nextCheckedPlayerIds = reconcileCheckedPlayerIds(
+        s.checkedPlayerIds,
+        prevState,
+        nextState
+      );
+
+      let nextSessionStats = s.sessionStats;
+      let nextCareerStats = s.careerStats;
+
+      if (
+        nextState.phase === 'showdown' &&
+        nextState.showdownResult &&
+        prevState?.phase !== 'showdown'
+      ) {
+        const statsHandKey = `${s.mode}:${s.roomCode ?? 'solo'}:${s.localPlayerId}:${nextState.handNumber}`;
+        if (runtime.lastRecordedStatsHandKey !== statsHandKey) {
+          runtime.lastRecordedStatsHandKey = statsHandKey;
+          const prevHeroLedger = s.ledger.find((e) => e.playerId === s.localPlayerId);
+          const nextHeroLedger = nextLedger.find((e) => e.playerId === s.localPlayerId);
+          const netDelta =
+            (nextHeroLedger?.netPoints ?? 0) - (prevHeroLedger?.netPoints ?? 0);
+          const b1Payout = nextState.showdownResult.totalPayouts[s.localPlayerId] ?? 0;
+          const b2Payout = nextState.secondShowdownResult?.totalPayouts[s.localPlayerId] ?? 0;
+          const potWon = b1Payout + b2Payout;
+
+          const b1Rank = !nextState.showdownResult.endedByFold
+            ? nextState.showdownResult.handResults.find((hr) => hr.playerId === s.localPlayerId)
+                ?.handName ?? null
+            : null;
+          const b2Rank =
+            nextState.secondShowdownResult && !nextState.secondShowdownResult.endedByFold
+              ? nextState.secondShowdownResult.handResults.find(
+                  (hr) => hr.playerId === s.localPlayerId
+                )?.handName ?? null
+              : null;
+          const bestRankCategory = pickBetterHandRank(b1Rank, b2Rank);
+
+          const handInput = {
+            netDelta,
+            won: potWon > 0,
+            potWon,
+            bestRankCategory,
+            timestamp: now,
+          };
+          nextSessionStats = recordCompletedHand(s.sessionStats, handInput);
+          nextCareerStats = recordCompletedHand(s.careerStats, handInput);
+          nextCareerToPersist = nextCareerStats;
+        }
+      }
+
+      return {
+        ledger: nextLedger,
+        checkedPlayerIds: nextCheckedPlayerIds,
+        sessionStats: nextSessionStats,
+        careerStats: nextCareerStats,
+        handLog:
+          newEntries.length > 0
+            ? [...s.handLog, ...newEntries].slice(-MAX_HAND_LOG_ENTRIES)
+            : s.handLog,
+      };
+    });
+
+    if (nextCareerToPersist) {
+      void saveCareerStats(nextCareerToPersist);
+    }
   };
 
   const maybeExecutePreAction = (
@@ -1117,6 +1299,23 @@ export const useTableStore = create<TableStoreState>((set, get) => {
     });
   };
 
+  const persistCurrentSoloSession = async (): Promise<void> => {
+    const authState = runtime.authoritativeState;
+    const { mode, localPlayerId, handLog, ledger, sessionStats, checkedPlayerIds, dealSeq } = get();
+    if (mode !== 'solo' || !authState) return;
+    const payload: PersistedSoloSession = {
+      version: 1,
+      localPlayerId,
+      authoritativeState: authState,
+      handLog,
+      ledger,
+      sessionStats,
+      checkedPlayerIds,
+      dealSeq,
+    };
+    await writeStored(ACTIVE_TABLE_STORAGE_KEY, payload);
+  };
+
   const syncAuthoritativeState = (nextState: GameState) => {
     runtime.authoritativeState = nextState;
     const { localPlayerId, mode, gameState: prevState } = get();
@@ -1174,6 +1373,10 @@ export const useTableStore = create<TableStoreState>((set, get) => {
           }, item.serialized);
         }
       }
+    }
+
+    if (mode === 'solo') {
+      void persistCurrentSoloSession();
     }
 
     maybeExecutePreAction(prevState, sanitizedForLocal);
@@ -1337,27 +1540,46 @@ export const useTableStore = create<TableStoreState>((set, get) => {
       return;
     }
 
+    let plannedAction: PlayerActionInput;
+    try {
+      plannedAction = chooseBotAction(authState, activePlayer.id);
+    } catch (err) {
+      pushNotice('error', err instanceof Error ? err.message : t('notice.botActionError'));
+      return;
+    }
+
     const baseDelayMs =
       runtime.botDelayOverrideMs !== null
         ? runtime.botDelayOverrideMs
-        : getBotThinkingDelayMs(activePlayer.botStyle);
+        : getTieredBotActionDelayMs(plannedAction.type);
     const animRemainingMs =
       mode === 'solo' && runtime.botDelayOverrideMs === null
         ? Math.max(0, runtime.animationLockUntil - Date.now())
         : 0;
     const delayMs = baseDelayMs + animRemainingMs;
+    const expectedHandNumber = authState.handNumber;
+    const expectedPhase = authState.phase;
+    const expectedAuthState = authState;
+    const expectedGeneration = runtime.sessionGeneration;
 
     runtime.botTimerId = setTimeout(() => {
       runtime.botTimerId = null;
+      if (runtime.sessionGeneration !== expectedGeneration) return;
       const latest = runtime.authoritativeState;
       const currentMode = get().mode;
-      if (!latest || (currentMode !== 'solo' && currentMode !== 'host')) return;
+      if (!latest || latest !== expectedAuthState) return;
+      if (currentMode !== 'solo' && currentMode !== 'host') return;
       if (latest.phase === 'waiting' || latest.phase === 'showdown') return;
-      if (latest.activePlayerId !== activePlayer.id) return;
+      if (
+        latest.handNumber !== expectedHandNumber ||
+        latest.phase !== expectedPhase ||
+        latest.activePlayerId !== activePlayer.id
+      ) {
+        return;
+      }
 
       try {
-        const botAction = chooseBotAction(latest, activePlayer.id);
-        let next = applyAction(latest, activePlayer.id, botAction);
+        let next = applyAction(latest, activePlayer.id, plannedAction);
         next = seatPendingPeersIfPossible(next);
         syncAuthoritativeState(next);
         scheduleBotTurnIfNeeded();
@@ -1742,12 +1964,83 @@ export const useTableStore = create<TableStoreState>((set, get) => {
     notices: [],
     handLog: [],
     ledger: [],
+    checkedPlayerIds: [],
+    sessionStats: createEmptyCareerStats(),
+    careerStats: createEmptyCareerStats(),
+    careerStatsLoaded: false,
     preAction: null,
     preActionCallSnapshot: null,
     turnDeadlineAt: null,
     runItTwiceDeadlineAt: null,
     dealSeq: 0,
     activeEmotes: {},
+
+    initCareerStats: async () => {
+      const loaded = await loadCareerStats();
+      set({ careerStats: loaded, careerStatsLoaded: true });
+    },
+
+    resetCareerStats: async () => {
+      const empty = await resetCareerStatsStorage();
+      set({ careerStats: empty });
+    },
+
+    hydrateSession: async () => {
+      if (get().mode !== 'lobby' && runtime.authoritativeState) {
+        return true;
+      }
+      const saved = await readStored<unknown>(ACTIVE_TABLE_STORAGE_KEY);
+      if (!isValidPersistedSoloSession(saved)) {
+        return false;
+      }
+      cleanupRuntime();
+      const restoredAuth: GameState = saved.authoritativeState;
+      runtime.authoritativeState = restoredAuth;
+      const sanitized = sanitizeStateForPlayer(restoredAuth, saved.localPlayerId);
+      const restoredChecked = Array.isArray(saved.checkedPlayerIds)
+        ? saved.checkedPlayerIds.filter((id): id is string => typeof id === 'string')
+        : reconcileCheckedPlayerIds([], null, sanitized);
+      set({
+        mode: 'solo',
+        localPlayerId: saved.localPlayerId,
+        roomCode: null,
+        p2pState: null,
+        connectionPhase: null,
+        connectionError: null,
+        peerCount: 0,
+        hostOffline: false,
+        gameState: sanitized,
+        handLog: Array.isArray(saved.handLog) ? saved.handLog.slice(-MAX_HAND_LOG_ENTRIES) : [],
+        ledger: Array.isArray(saved.ledger)
+          ? saved.ledger
+          : reconcileLedger([], sanitized),
+        checkedPlayerIds: restoredChecked,
+        sessionStats: saved.sessionStats
+          ? sanitizeCareerStats(saved.sessionStats)
+          : createEmptyCareerStats(),
+        dealSeq: typeof saved.dealSeq === 'number' && saved.dealSeq > 0 ? saved.dealSeq : 1,
+        notices: [],
+        preAction: null,
+        preActionCallSnapshot: null,
+        turnDeadlineAt: null,
+        runItTwiceDeadlineAt: null,
+        activeEmotes: {},
+      });
+      scheduleBotTurnIfNeeded();
+      return true;
+    },
+
+    flushSoloSession: async () => {
+      await persistCurrentSoloSession();
+    },
+
+    suspendSession: () => {
+      clearBotTimer();
+      clearTurnTimer();
+      clearRitTimer();
+      clearEmoteTimers();
+      runtime.animationLockUntil = 0;
+    },
 
     initSettings: async () => {
       const loaded = await loadPersistedSettings();
@@ -1865,6 +2158,8 @@ export const useTableStore = create<TableStoreState>((set, get) => {
         notices: [],
         handLog: [],
         ledger: reconcileLedger([], initialTable),
+        checkedPlayerIds: [],
+        sessionStats: createEmptyCareerStats(),
         preAction: null,
         preActionCallSnapshot: null,
         turnDeadlineAt: null,
@@ -1968,6 +2263,8 @@ export const useTableStore = create<TableStoreState>((set, get) => {
           notices: [],
           handLog: [],
           ledger: [],
+          checkedPlayerIds: [],
+          sessionStats: createEmptyCareerStats(),
           preAction: null,
           preActionCallSnapshot: null,
           turnDeadlineAt: null,
@@ -2315,6 +2612,8 @@ export const useTableStore = create<TableStoreState>((set, get) => {
           notices: [],
           handLog: [],
           ledger: [],
+          checkedPlayerIds: [],
+          sessionStats: createEmptyCareerStats(),
           preAction: null,
           preActionCallSnapshot: null,
           turnDeadlineAt: null,
@@ -2338,6 +2637,8 @@ export const useTableStore = create<TableStoreState>((set, get) => {
           notices: [],
           handLog: [],
           ledger: [],
+          checkedPlayerIds: [],
+          sessionStats: createEmptyCareerStats(),
           preAction: null,
           preActionCallSnapshot: null,
           turnDeadlineAt: null,
@@ -2382,6 +2683,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
       runtime.disconnectedMidHandIds.clear();
       runtime.lastSentSnapshotPayloadByPeer.clear();
       runtime.lastLoggedActionKey = null;
+      runtime.lastRecordedStatsHandKey = null;
 
       const config = buildConfigFromSettings(settings);
       const nickname = resolveEffectiveNickname(settings.nickname); // CHANGED
@@ -2423,6 +2725,8 @@ export const useTableStore = create<TableStoreState>((set, get) => {
         notices: [],
         handLog: [],
         ledger: [],
+        checkedPlayerIds: [],
+        sessionStats: createEmptyCareerStats(),
         preAction: null,
         preActionCallSnapshot: null,
         turnDeadlineAt: null,
@@ -2434,6 +2738,7 @@ export const useTableStore = create<TableStoreState>((set, get) => {
 
     leaveTable: () => {
       cleanupRuntime();
+      void deleteStored(ACTIVE_TABLE_STORAGE_KEY);
       set({
         mode: 'lobby',
         roomCode: null,
@@ -2448,6 +2753,8 @@ export const useTableStore = create<TableStoreState>((set, get) => {
         notices: [],
         handLog: [],
         ledger: [],
+        checkedPlayerIds: [],
+        sessionStats: createEmptyCareerStats(),
         preAction: null,
         preActionCallSnapshot: null,
         turnDeadlineAt: null,
