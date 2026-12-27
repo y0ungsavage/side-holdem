@@ -6,11 +6,18 @@
 </p>
 
 <p align="center">
+  <a href="https://chromewebstore.google.com/detail/mojmmoblegpabalcamdakhoffpddgidp">
+    <img src="https://img.shields.io/badge/Chrome_Web_Store-Install-4285F4?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Install from Chrome Web Store" />
+  </a>
+</p>
+
+<p align="center">
   <img src="./docs/showcase.gif" alt="SideHoldem gameplay: all-in Run It Twice vote, best-five winning card highlights, and chips flying to the winner" width="760" />
 </p>
 
 <p align="center">
-  <a href="https://github.com/y0ungsavage/side-holdem/releases/latest"><b>Download</b></a> ·
+  <a href="https://chromewebstore.google.com/detail/mojmmoblegpabalcamdakhoffpddgidp"><b>Chrome Web Store</b></a> ·
+  <a href="https://github.com/y0ungsavage/side-holdem/releases/latest">Releases</a> ·
   <a href="#install">Install</a> ·
   <a href="#features">Features</a> ·
   <a href="#how-it-works">How it works</a> ·
@@ -23,13 +30,26 @@
 
 ## Install
 
-**No Node.js needed. About 30 seconds.**
+### Chrome Web Store (Recommended)
+
+**One click, no setup.**
+
+1. Open [SideHoldem on the Chrome Web Store](https://chromewebstore.google.com/detail/mojmmoblegpabalcamdakhoffpddgidp) and click **Add to Chrome**.
+2. Click the SideHoldem icon in your toolbar to deal in.
+
+Works on both **Chrome** and **Edge** (Edge installs directly from the Chrome Web Store; an official Edge Add-ons listing is coming soon). The extension asks for two permissions only: `sidePanel` and `storage`.
+
+### Pre-built ZIP (GitHub Releases)
+
+Prefer to sideload without a store? **No Node.js needed. About 30 seconds.**
 
 1. Download the latest `side-holdem-v*.zip` from [Releases](https://github.com/y0ungsavage/side-holdem/releases/latest) and unzip it.
 2. Open `chrome://extensions` (or `edge://extensions`) and turn on **Developer mode**.
 3. Click **Load unpacked**, pick the unzipped folder, then click the SideHoldem icon in your toolbar.
 
-Works in Chrome and Edge. The extension asks for two permissions only: `sidePanel` and `storage`.
+### Build from source
+
+Want to build it locally or hack on the code? See [Development](#development) to clone, run `npm run build`, and load `dist/` with **Load unpacked**.
 
 ## Features
 
