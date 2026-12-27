@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="./docs/showcase.gif" alt="SideHoldem gameplay: all-in Run It Twice vote, best-five winning card highlights, and chips flying to the winner" width="760" />
+  <img src="./docs/demo-hero.gif" alt="SideHoldem v0.7.2 demo: side-panel lobby, Shark AI table with Check badges, best-five showdown highlights, and 3-tab SVG profit curve & ranked ledger" width="840" />
 </p>
 
 <p align="center">
@@ -92,7 +92,7 @@ A built-in **Poker Academy** walks you through hand rankings, a short quiz, and 
 
 ```text
 side-holdem/
-├── docs/showcase.gif          # README demo
+├── docs/demo-hero.gif         # README v0.7.2 hero demo
 ├── public/
 │   ├── manifest.json          # MV3 manifest: sidePanel + storage only
 │   ├── background.js          # Opens the side panel; creates and focuses the pop-out window
