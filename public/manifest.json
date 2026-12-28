@@ -1,8 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "SideHoldem",
-  "version": "0.7.2",
-  "description": "Zero-server P2P Texas Hold'em side panel game using play-money points only.",
+  "default_locale": "en",
+  "name": "__MSG_appName__",
+  "short_name": "SideHoldem",
+  "version": "0.7.3",
+  "description": "__MSG_appDesc__",
   "permissions": ["sidePanel", "storage"],
   "side_panel": {
     "default_path": "index.html"
